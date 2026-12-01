@@ -38,7 +38,7 @@
   "final_gate_cmd": "scripts/run_tests.sh --no-lock",
   "docstring_gate_cmd": "scripts/docstring_gate.py",
   "pr_review_skills": [],
-  "upstream_repo": "im47cn/awesome-rules",
-  "upstream_path": "~/sources/awesome-rules",
+  "upstream_repo": "im47cn/awesome-factory",
+  "upstream_path": "~/sources/awesome-factory",
   "feedback_branch_prefix": "feedback/wop-go-sdk"
 }
