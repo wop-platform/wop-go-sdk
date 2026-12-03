@@ -100,15 +100,15 @@ func TestAccessHeadersTrim(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft, err := client.BuildRequest("GET", "/p", nil, Level0,
-		WithTimestamp(1), WithNonce("n"), WithAccessMode("  public  "))
+		WithTimestamp(1), WithNonce("n"), WithAccessMode("  preview  "), WithAPIVersion(2))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if got := draft.Headers[HeaderAccessMode]; got != AccessModePublic {
-		t.Fatalf("%s = %q, want public（trim 后）", HeaderAccessMode, got)
+	if got := draft.Headers[HeaderAccessMode]; got != AccessModePreview {
+		t.Fatalf("%s = %q, want preview（trim 后）", HeaderAccessMode, got)
 	}
-	if _, has := draft.Headers[HeaderAPIVersion]; has {
-		t.Fatal("未设置 APIVersion 时不应发送版本号头")
+	if got := draft.Headers[HeaderAPIVersion]; got != "2" {
+		t.Fatalf("%s = %q, want 2", HeaderAPIVersion, got)
 	}
 }
 
@@ -164,7 +164,7 @@ func TestAccessHeadersValidation(t *testing.T) {
 	})
 
 	t.Run("非法模式拒绝", func(t *testing.T) {
-		for _, bad := range []string{"Preview", "PUBLIC", "internal", "previewx", "pub lic", "publicx"} {
+		for _, bad := range []string{"Preview", "PUBLIC", "public", "internal", "previewx", "pub lic", "publicx"} {
 			_, err := build(WithAccessMode(bad), WithAPIVersion(1))
 			if err == nil {
 				t.Fatalf("accessMode %q 应拒绝", bad)
@@ -173,8 +173,8 @@ func TestAccessHeadersValidation(t *testing.T) {
 			if !ok || we.Code != CodeConfiguration {
 				t.Errorf("accessMode %q: err = %v, want configuration", bad, err)
 			}
-			if !strings.Contains(err.Error(), "public/preview") {
-				t.Errorf("accessMode %q: 消息须含「public/preview」，got %q", bad, err.Error())
+			if !strings.Contains(err.Error(), "仅接受 preview") {
+				t.Errorf("accessMode %q: 消息须含「仅接受 preview」，got %q", bad, err.Error())
 			}
 		}
 	})
@@ -191,16 +191,16 @@ func TestAccessHeadersValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("public允许无版本", func(t *testing.T) {
-		d, err := build(WithAccessMode(AccessModePublic))
-		if err != nil {
-			t.Fatalf("public 无版本应通过: %v", err)
+	t.Run("public拒绝", func(t *testing.T) {
+		_, err := build(WithAccessMode("public"))
+		if err == nil {
+			t.Fatal("public 应拒绝（商户流量由网关分流规则控制）")
 		}
-		if got := d.Headers[HeaderAccessMode]; got != AccessModePublic {
-			t.Fatalf("%s = %q, want public", HeaderAccessMode, got)
+		if we, ok := err.(*Error); !ok || we.Code != CodeConfiguration {
+			t.Errorf("err = %v, want configuration", err)
 		}
-		if _, has := d.Headers[HeaderAPIVersion]; has {
-			t.Fatal("未设置 APIVersion 时不应发送版本号头")
+		if !strings.Contains(err.Error(), "网关分流规则") {
+			t.Errorf("public 拒绝消息须含「网关分流规则」，got %q", err.Error())
 		}
 	})
 
@@ -217,13 +217,13 @@ func TestAccessHeadersValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("public带版本允许", func(t *testing.T) {
-		d, err := build(WithAccessMode(AccessModePublic), WithAPIVersion(1))
-		if err != nil {
-			t.Fatalf("public 带版本应通过: %v", err)
+	t.Run("public带版本仍拒绝", func(t *testing.T) {
+		_, err := build(WithAccessMode("public"), WithAPIVersion(1))
+		if err == nil {
+			t.Fatal("public 即使带版本也应拒绝")
 		}
-		if d.Headers[HeaderAccessMode] != AccessModePublic || d.Headers[HeaderAPIVersion] != "1" {
-			t.Fatalf("头值不符: %v", d.Headers)
+		if we, ok := err.(*Error); !ok || we.Code != CodeConfiguration {
+			t.Errorf("err = %v, want configuration", err)
 		}
 	})
 }

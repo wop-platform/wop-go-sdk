@@ -19,7 +19,7 @@ const (
 	HeaderSubMchID = "x-wop-sub-mch-id"
 	// HeaderRequestId 商户请求标识透传头（wop-specs 附录 I：唯一可选透传头，恒不入签）。
 	HeaderRequestId = "x-wop-request-id"
-	// HeaderAccessMode 网关访问模式头：值仅 public/preview；存在即入签。
+	// HeaderAccessMode 网关访问模式头：运维预览通道取值仅 preview；存在即入签。
 	HeaderAccessMode = "x-wop-access-mode"
 	// HeaderAPIVersion 网关 API 版本号头：正整数版本号；存在即入签。
 	HeaderAPIVersion = "x-wop-api-version"

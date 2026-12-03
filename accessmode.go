@@ -6,16 +6,15 @@ import (
 )
 
 // 网关访问模式取值（x-wop-access-mode 头）。
+// 商户流量由网关分流规则控制，SDK 仅接受运维预览通道的 preview。
 const (
-	// AccessModePublic 正式访问模式。
-	AccessModePublic = "public"
-	// AccessModePreview 预览访问模式：必须同时指定 APIVersion。
+	// AccessModePreview 运维预览通道：必须同时指定 APIVersion。
 	AccessModePreview = "preview"
 )
 
 // resolveAccessMode 校验并归一化网关访问模式头 x-wop-access-mode 的值：
 //  1. trim（G2 TrimAll 同集）前为空或 trim 后为空 → 视为未设置（ok=false，头缺席）；
-//  2. trim 后仅接受 public/preview，大小写敏感；其余值即拒（发布类配置错误）。
+//  2. trim 后仅接受 preview，大小写敏感；其余值即拒（发布类配置错误）。
 //
 // 返回 trim 后上行值；ok=false 表示未设置。
 func resolveAccessMode(raw string) (resolved string, ok bool, err error) {
@@ -26,8 +25,9 @@ func resolveAccessMode(raw string) (resolved string, ok bool, err error) {
 	if trimmed == "" {
 		return "", false, nil
 	}
-	if trimmed != AccessModePublic && trimmed != AccessModePreview {
-		return "", false, newError(CodeConfiguration, "accessMode 仅接受 public/preview（大小写敏感，实际 %q）", trimmed)
+	if trimmed != AccessModePreview {
+		return "", false, newError(CodeConfiguration,
+			"accessMode 仅接受 preview（运维预览通道）；商户流量由网关分流规则控制")
 	}
 	return trimmed, true, nil
 }

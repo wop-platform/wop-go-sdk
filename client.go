@@ -144,9 +144,10 @@ type RequestOptions struct {
 	// x-wop-sub-mch-id 并自动纳入 signedHeaders；空/空白 = 应用自身身份（头缺席，AC-20）。
 	// 须为可打印 ASCII、无内部空白、trim 后 ≤ 128 字符，违规构造即拒。
 	SubMchID string
-	// AccessMode 网关访问模式：仅 public/preview（trim 后大小写敏感），
+	// AccessMode 网关访问模式：仅 preview（运维预览通道，trim 后大小写敏感），
 	// 签名前写入 x-wop-access-mode 并自动纳入 signedHeaders；空/空白 = 头缺席。
-	// 取 preview 时必须同时设置 APIVersion，违规构造即拒。
+	// 商户流量由网关分流规则控制，不设置该头；取 preview 时必须同时设置
+	// APIVersion，违规构造即拒。
 	AccessMode string
 	// APIVersion 网关 API 版本号：正整数，签名前写入 x-wop-api-version
 	// 并自动纳入 signedHeaders；0 = 头缺席（零值语义），负数或显式 0 即拒。
@@ -184,8 +185,9 @@ func WithSubMchID(id string) RequestOption {
 	return func(o *RequestOptions) { o.SubMchID = id }
 }
 
-// WithAccessMode 指定网关访问模式：仅 public/preview（trim 后大小写敏感；
-// 空/空白 → 头缺席）；preview 须同时设置 WithAPIVersion。
+// WithAccessMode 指定网关访问模式：仅 preview（运维预览通道，trim 后大小写敏感；
+// 空/空白 → 头缺席）；商户正常调用不设置该头，由网关分流规则控制。
+// preview 须同时设置 WithAPIVersion。
 func WithAccessMode(mode string) RequestOption {
 	return func(o *RequestOptions) { o.AccessMode = mode }
 }

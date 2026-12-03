@@ -95,18 +95,21 @@ ISV 应用（`app_type=20`）时生效。
 
 ## 网关访问模式与 API 版本
 
-灰度/预览发布场景可按请求指定网关访问模式与 API 版本：
+`x-wop-access-mode` 仅用于**运维预览通道**：取值只允许 `preview`，且必须同时
+指定 API 版本。普通商户调用**不设置该参数**，目标版本由网关分流规则控制，不应
+显式指定版本。
 
 ```go
+// 运维预览：显式选版，preview 必须搭配正整数版本号
 _, err := client.BuildRequest("POST", "/gateway/order/create", body, wop.Level0,
-	wop.WithAccessMode(wop.AccessModePreview), // public / preview，trim 后大小写敏感
+	wop.WithAccessMode(wop.AccessModePreview), // 仅 preview，trim 后大小写敏感
 	wop.WithAPIVersion(2))                     // 正整数版本号
 ```
 
 SDK 在签名前写入 `x-wop-access-mode` / `x-wop-api-version`，并自动纳入
 `x-wop-sign` 的 signedHeaders。两个头均可不传（此时头缺席、头集合与旧版一致）；
-`preview` 必须同时指定 `WithAPIVersion`，非法模式/版本返回 `wop.Error`
-（`CodeConfiguration`）。
+`preview` 必须同时指定 `WithAPIVersion`。`public` 及其他取值一律拒绝，
+非法模式/版本返回 `wop.Error`（`CodeConfiguration`）。
 
 ## 密钥准备（D12 分发契约）
 
