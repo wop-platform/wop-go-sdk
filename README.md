@@ -93,6 +93,21 @@ SDK 在签名前写入 `x-wop-sub-mch-id`，并自动纳入 `x-wop-sign` 的 sig
 请求头集合与签名与旧版逐字节一致（AC-20）。该头仅在网关子商户灰度放行且应用为
 ISV 应用（`app_type=20`）时生效。
 
+## 网关访问模式与 API 版本
+
+灰度/预览发布场景可按请求指定网关访问模式与 API 版本：
+
+```go
+_, err := client.BuildRequest("POST", "/gateway/order/create", body, wop.Level0,
+	wop.WithAccessMode(wop.AccessModePreview), // public / preview，trim 后大小写敏感
+	wop.WithAPIVersion(2))                     // 正整数版本号
+```
+
+SDK 在签名前写入 `x-wop-access-mode` / `x-wop-api-version`，并自动纳入
+`x-wop-sign` 的 signedHeaders。两个头均可不传（此时头缺席、头集合与旧版一致）；
+`preview` 必须同时指定 `WithAPIVersion`，非法模式/版本返回 `wop.Error`
+（`CodeConfiguration`）。
+
 ## 密钥准备（D12 分发契约）
 
 | 密钥 | 格式 | 说明 |
@@ -188,8 +203,9 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
   但当前版本候选集仅主网关 `serverRoot`，这两个字段**暂不改变请求行为**。
   密钥轮换重置请用 `config.ClearCache()` + `ResetDefault()`（K26）。
 - **请求级覆盖（凭证/超时/主网关地址）属 P1 目标，尚未实现**：本版零实现，
-  当前请求级选项支持 `x-wop-request-id` 透传（附录 I，`WithRequestID`）与
-  ISV 子商户身份头（D-13，`WithSubMchID`）。
+  当前请求级选项支持 `x-wop-request-id` 透传（附录 I，`WithRequestID`）、
+  ISV 子商户身份头（D-13，`WithSubMchID`）与网关访问模式/API 版本头
+  （`WithAccessMode` / `WithAPIVersion`）。
 
 ## 🧩 WOP 生态导航 | Ecosystem
 

@@ -144,6 +144,16 @@ type RequestOptions struct {
 	// x-wop-sub-mch-id 并自动纳入 signedHeaders；空/空白 = 应用自身身份（头缺席，AC-20）。
 	// 须为可打印 ASCII、无内部空白、trim 后 ≤ 128 字符，违规构造即拒。
 	SubMchID string
+	// AccessMode 网关访问模式：仅 public/preview（trim 后大小写敏感），
+	// 签名前写入 x-wop-access-mode 并自动纳入 signedHeaders；空/空白 = 头缺席。
+	// 取 preview 时必须同时设置 APIVersion，违规构造即拒。
+	AccessMode string
+	// APIVersion 网关 API 版本号：正整数，签名前写入 x-wop-api-version
+	// 并自动纳入 signedHeaders；0 = 头缺席（零值语义），负数或显式 0 即拒。
+	APIVersion int
+
+	// apiVersionSet 区分「未设置」与「WithAPIVersion 显式传 0」，仅选项函数维护。
+	apiVersionSet bool
 }
 
 // RequestOption 单个选项。
@@ -174,6 +184,20 @@ func WithSubMchID(id string) RequestOption {
 	return func(o *RequestOptions) { o.SubMchID = id }
 }
 
+// WithAccessMode 指定网关访问模式：仅 public/preview（trim 后大小写敏感；
+// 空/空白 → 头缺席）；preview 须同时设置 WithAPIVersion。
+func WithAccessMode(mode string) RequestOption {
+	return func(o *RequestOptions) { o.AccessMode = mode }
+}
+
+// WithAPIVersion 指定网关 API 版本号：必须为正整数，0/负数构造即拒。
+func WithAPIVersion(version int) RequestOption {
+	return func(o *RequestOptions) {
+		o.APIVersion = version
+		o.apiVersionSet = true
+	}
+}
+
 // BuildRequest 构造已签名（L2 时已加密）的请求草稿（spec §2 buildRequest）。
 // 纯计算、零网络 IO；除 CSPRNG 值外同输入同输出。
 func (c *Client) BuildRequest(method, path string, body []byte, level Level, opts ...RequestOption) (RequestDraft, error) {
@@ -198,6 +222,18 @@ func (c *Client) BuildRequest(method, path string, body []byte, level Level, opt
 	resolvedSubMchID, hasSubMchID, err := resolveSubMchID(options.SubMchID)
 	if err != nil {
 		return RequestDraft{}, err
+	}
+	// 访问模式/API 版本号头同样构造即校验，preview 必须携带版本号
+	resolvedAccessMode, hasAccessMode, err := resolveAccessMode(options.AccessMode)
+	if err != nil {
+		return RequestDraft{}, err
+	}
+	resolvedAPIVersion, hasAPIVersion, err := resolveAPIVersion(options.APIVersion, options.apiVersionSet)
+	if err != nil {
+		return RequestDraft{}, err
+	}
+	if resolvedAccessMode == AccessModePreview && !hasAPIVersion {
+		return RequestDraft{}, newError(CodeConfiguration, "accessMode=preview 必须同时设置 apiVersion")
 	}
 	random := options.Random
 	if random == nil {
@@ -224,6 +260,13 @@ func (c *Client) BuildRequest(method, path string, body []byte, level Level, opt
 	// ISV D-13：签名前写入，signedHeaders 自动包含；缺席时头集合与旧行为完全一致
 	if hasSubMchID {
 		headers[HeaderSubMchID] = resolvedSubMchID
+	}
+	// 同样签名前写入，signedHeaders 自动包含；未设置时头集合保持不变
+	if hasAccessMode {
+		headers[HeaderAccessMode] = resolvedAccessMode
+	}
+	if hasAPIVersion {
+		headers[HeaderAPIVersion] = resolvedAPIVersion
 	}
 
 	var wireBody []byte
@@ -306,7 +349,7 @@ func (c *Client) sealEnvelope(plaintext []byte, random io.Reader) (wireBody []by
 
 // sortStrings 原地升序排序 signedHeaders（小规模专用，见内注释）。
 func sortStrings(s []string) {
-	// 小切片插入排序足够（元素个数 ≤ 6）
+	// 小切片插入排序足够（元素个数 ≤ 8）
 	for i := 1; i < len(s); i++ {
 		for j := i; j > 0 && s[j] < s[j-1]; j-- {
 			s[j], s[j-1] = s[j-1], s[j]
