@@ -40,9 +40,24 @@ func testdataDir() string {
 	return filepath.Join(filepath.Dir(file), "..", "testdata")
 }
 
+// cacheHit 报告本地副本是否与钉版 sha256 一致
+func cacheHit(path, expected string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]) == expected
+}
+
 func fetch() {
 	dir := testdataDir()
 	for src, expected := range sha256s {
+		dest := filepath.Join(dir, filepath.Base(src))
+		// 本地副本哈希已对：离线命中，省一次外网往返，门禁不再因 raw.githubusercontent 抖动变红
+		if cacheHit(dest, expected) {
+			continue
+		}
 		resp, err := http.Get(specsURL + src)
 		if err != nil {
 			panic(fmt.Sprintf("wop-specs %s 拉取失败：%v", src, err))
@@ -56,7 +71,7 @@ func fetch() {
 		if digest := hex.EncodeToString(sum[:]); digest != expected {
 			panic(fmt.Sprintf("wop-specs %s sha256 mismatch：期望 %s 实得 %s；向量升级须先合 wop-specs PR 再同步钉版", src, expected, digest))
 		}
-		if err := os.WriteFile(filepath.Join(dir, filepath.Base(src)), data, 0o644); err != nil {
+		if err := os.WriteFile(dest, data, 0o644); err != nil {
 			panic(err)
 		}
 	}
