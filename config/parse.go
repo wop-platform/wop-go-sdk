@@ -212,7 +212,16 @@ func validateBackupServerRoot(index int, serverRoot string) error {
 	return validateGatewayURL(field, serverRoot)
 }
 
-// validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme、query/fragment 拒绝。
+// loopbackHosts http 明文唯一放行的主机集合：只认三个规范写法。
+// 放行面刻意做小——不认 127.0.0.2、127.1 等变体（net.ParseIP 对缩写与八进制写法各语言
+// 接受度不同），也不做 DNS 解析：判据若取决于域名解析结果，安全边界就随运行环境漂移。
+var loopbackHosts = map[string]struct{}{
+	"localhost": {},
+	"127.0.0.1": {},
+	"::1":       {},
+}
+
+// validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme（回环主机允许 http）、query/fragment 拒绝。
 func validateGatewayURL(field, serverRoot string) error {
 	if serverRoot == "" {
 		return configErr("%s 不是合法 URL: 空值", field)
@@ -221,8 +230,13 @@ func validateGatewayURL(field, serverRoot string) error {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return configErr("%s 不是合法 URL: %s", field, serverRoot)
 	}
-	if strings.ToLower(u.Scheme) != "https" {
-		return configErr("%s 须为 HTTPS 绝对 URL: %s", field, serverRoot)
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" {
+		_, loopback := loopbackHosts[strings.ToLower(u.Hostname())]
+		if scheme != "http" || !loopback {
+			return configErr("%s 须为 HTTPS 绝对 URL（仅 localhost / 127.0.0.1 / [::1] 允许 http）: %s",
+				field, serverRoot)
+		}
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return configErr("%s 不得含 query 或 fragment: %s", field, serverRoot)
