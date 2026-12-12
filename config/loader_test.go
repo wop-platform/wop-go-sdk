@@ -125,6 +125,15 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			wantSub: "serverRoot 须为 HTTPS 绝对 URL",
 		},
 		{
+			name: "http 回环之外的地址拒绝",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "http://127.0.0.2:8080/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 须为 HTTPS 绝对 URL",
+		},
+		{
 			name: "serverRoot 含 query",
 			doc: func() map[string]any {
 				c := copyMap(base)
@@ -184,6 +193,29 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantSub) {
 				t.Fatalf("err=%q want substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestLoad_LoopbackHTTPAllowed(t *testing.T) {
+	cases := map[string]string{
+		"http://localhost:8080/gateway/": "http://localhost:8080/gateway",
+		"HTTP://127.0.0.1:8080/gateway":  "HTTP://127.0.0.1:8080/gateway",
+		"http://[::1]:8080/gateway":      "http://[::1]:8080/gateway",
+	}
+	for root, want := range cases {
+		t.Run(root, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeValidConfig(t, dir, func(doc map[string]any) {
+				doc["serverRoot"] = root
+			})
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("回环 http 应放行，err=%v", err)
+			}
+			if cfg.ServerRoot != want {
+				t.Fatalf("ServerRoot=%q want %q（scheme 原样保留，不归一成 https）", cfg.ServerRoot, want)
 			}
 		})
 	}
