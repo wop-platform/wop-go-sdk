@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -354,8 +355,9 @@ func (c *Client) execute(method, path string, body any, level Level, opts ...Req
 	return res, resp, nil
 }
 
-// normalizeBody 将请求 body 归一为 wire 字节：nil、空 []byte、空 string 为无 body；
-// []byte 与 string 原样透传；其余对象经 encoding/json 序列化为 UTF-8 JSON。
+// normalizeBody 将请求 body 归一为 wire 字节：nil、空 []byte、空 string、
+// typed nil 指针/空 map/空 slice 为无 body；[]byte 与 string（含命名类型）
+// 原样透传；其余对象经 encoding/json 序列化为 UTF-8 JSON。
 func normalizeBody(body any) ([]byte, error) {
 	switch b := body.(type) {
 	case nil:
@@ -364,11 +366,25 @@ func normalizeBody(body any) ([]byte, error) {
 		return b, nil
 	case string:
 		return []byte(b), nil
-	default:
-		raw, err := json.Marshal(b)
-		if err != nil {
-			return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：%v", err)
-		}
-		return raw, nil
 	}
+	rv := reflect.ValueOf(body)
+	switch rv.Kind() {
+	case reflect.String:
+		return []byte(rv.String()), nil
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return rv.Bytes(), nil
+		}
+	}
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func, reflect.Chan:
+		if rv.IsNil() {
+			return nil, nil
+		}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：%v", err)
+	}
+	return raw, nil
 }

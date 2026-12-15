@@ -136,6 +136,8 @@ client.Do("POST", "/gateway/x", []byte(`{"waybillNo":"W1"}`), wop.Level0)
 client.Do("POST", "/gateway/x", nil, wop.Level0)
 ```
 
+命名 string/[]byte 类型（如 `type MyStr string`、`type Raw []byte`）与 `string`/`[]byte`
+同样按原文发送；typed nil 指针、nil map、nil slice 同样按无 body 处理。
 编码失败（chan、func、循环引用等）在签名与任何网络 IO 之前返回配置类 `wop.Error`。
 不承诺跨语言 JSON 字节一致：字段顺序、浮点格式与 Unicode 转义由各语言编码器决定。
 

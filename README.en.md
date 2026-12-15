@@ -143,6 +143,8 @@ client.Do("POST", "/gateway/x", []byte(`{"waybillNo":"W1"}`), wop.Level0)
 client.Do("POST", "/gateway/x", nil, wop.Level0)
 ```
 
+Named string and []byte types (`type MyStr string`, `type Raw []byte`) follow the same raw
+path as `string` and `[]byte`; typed nil pointers, nil maps and nil slices count as no body.
 Encoding failures (chan, func, cyclic values) return a configuration `wop.Error` before
 signing and any network IO. Cross-language JSON bytes are not promised to match: field
 order, float formatting and Unicode escaping depend on each language's encoder.

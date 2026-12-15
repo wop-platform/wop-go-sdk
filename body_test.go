@@ -16,6 +16,9 @@ type bodyDTO struct {
 	Items   []string `json:"items"`
 }
 
+type namedStr string
+type namedRaw []byte
+
 func newBodyTestClient(t *testing.T, tr Transport) *Client {
 	t.Helper()
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
@@ -50,6 +53,13 @@ func TestBuildRequest_BodyForms(t *testing.T) {
 		{"struct DTO", dto, dtoJSON, true},
 		{"map DTO", map[string]string{"orderNo": "A001"}, []byte(`{"orderNo":"A001"}`), true},
 		{"slice DTO", []string{"a", "b"}, []byte(`["a","b"]`), true},
+		{"命名 string 原文", namedStr("plain named"), []byte("plain named"), true},
+		{"空命名 string", namedStr(""), []byte{}, false},
+		{"命名 []byte 原文", namedRaw(`{"k":1}`), []byte(`{"k":1}`), true},
+		{"typed nil 指针", (*bodyDTO)(nil), nil, false},
+		{"nil map", map[string]string(nil), nil, false},
+		{"nil slice", []string(nil), nil, false},
+		{"非 nil 指针 DTO", &dto, dtoJSON, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,7 +165,6 @@ func assertBodyEncodeError(t *testing.T, err error) {
 }
 
 func TestBuildRequest_L2DTO(t *testing.T) {
-	v := loadGoldenVectors(t)
 	client := newBodyTestClient(t, nil)
 	dto := bodyDTO{OrderNo: "A001", Items: []string{"x"}}
 	want, err := json.Marshal(dto)
@@ -172,6 +181,29 @@ func TestBuildRequest_L2DTO(t *testing.T) {
 		t.Fatal("L2 wire body 泄漏 DTO 明文")
 	}
 
+	got := decryptL2Plaintext(t, client, draft)
+	if !bytes.Equal(got, want) {
+		t.Errorf("L2 明文 = %q, want JSON 字节 %q", got, want)
+	}
+}
+
+func TestBuildRequest_L2TypedNilPointer(t *testing.T) {
+	client := newBodyTestClient(t, nil)
+	var p *bodyDTO
+	draft, err := client.BuildRequest("POST", "/gateway/secure.api", p, Level2,
+		WithTimestamp(1755900000000), WithNonce("n-l2-typed-nil"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decryptL2Plaintext(t, client, draft)
+	if len(got) != 0 {
+		t.Errorf("typed nil 指针应走既有 L2 空 body 语义，明文 = %q（不得为 \"null\"）", got)
+	}
+}
+
+func decryptL2Plaintext(t *testing.T, client *Client, draft RequestDraft) []byte {
+	t.Helper()
+	v := loadGoldenVectors(t)
 	_, dekB64u, err := parseEncryptHeader(draft.Headers[HeaderEncrypt])
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +228,5 @@ func TestBuildRequest_L2DTO(t *testing.T) {
 	if err != nil {
 		t.Fatalf("L2 回环解密: %v", err)
 	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("L2 明文 = %q, want JSON 字节 %q", got, want)
-	}
+	return got
 }
