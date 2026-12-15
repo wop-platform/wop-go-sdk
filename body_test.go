@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// bodyDTO 带 json tag 的请求对象（DTO 传参用例）。
 type bodyDTO struct {
 	OrderNo string   `json:"orderNo"`
 	Items   []string `json:"items"`
