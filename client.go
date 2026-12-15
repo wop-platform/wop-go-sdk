@@ -240,6 +240,9 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 	case Level0:
 		wireBody = rawBody
 	case Level2:
+		if len(rawBody) == 0 {
+			return RequestDraft{}, newError(CodeConfiguration, "L2 加密需要非空 body")
+		}
 		wire, encryptHeader, err := c.sealEnvelope(rawBody, random)
 		if err != nil {
 			return RequestDraft{}, err

@@ -192,12 +192,34 @@ func TestBuildRequest_L2TypedNilPointer(t *testing.T) {
 	var p *bodyDTO
 	draft, err := client.BuildRequest("POST", "/gateway/secure.api", p, Level2,
 		WithTimestamp(1755900000000), WithNonce("n-l2-typed-nil"))
-	if err != nil {
-		t.Fatal(err)
+	assertL2EmptyBodyError(t, draft, err)
+
+	draft, err = client.BuildRequest("POST", "/gateway/secure.api", []byte{}, Level2,
+		WithTimestamp(1755900000000), WithNonce("n-l2-empty-bytes"))
+	assertL2EmptyBodyError(t, draft, err)
+
+	draft, err = client.BuildRequest("POST", "/gateway/secure.api", "", Level2,
+		WithTimestamp(1755900000000), WithNonce("n-l2-empty-string"))
+	assertL2EmptyBodyError(t, draft, err)
+}
+
+func assertL2EmptyBodyError(t *testing.T, draft RequestDraft, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("L2 空 body 应构造即拒")
 	}
-	got := decryptL2Plaintext(t, client, draft)
-	if len(got) != 0 {
-		t.Errorf("typed nil 指针应走既有 L2 空 body 语义，明文 = %q（不得为 \"null\"）", got)
+	we, ok := err.(*Error)
+	if !ok {
+		t.Fatalf("错误类型 = %T, want *Error", err)
+	}
+	if we.Code != CodeConfiguration {
+		t.Errorf("Code = %q, want %q", we.Code, CodeConfiguration)
+	}
+	if !strings.Contains(we.Message, "L2 加密需要非空 body") {
+		t.Errorf("Message = %q, want 含「L2 加密需要非空 body」", we.Message)
+	}
+	if draft.Method != "" || draft.Path != "" || draft.Headers != nil || draft.WireBody != nil {
+		t.Errorf("L2 空 body 拒绝不得产生请求草稿: %+v", draft)
 	}
 }
 

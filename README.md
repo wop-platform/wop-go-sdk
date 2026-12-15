@@ -116,6 +116,8 @@ draft, _ := client.BuildRequest("POST", "/gateway/open.api", body, wop.Level0)
 //   CSPRNG CEK(32B AES / 16B SM4) + IV(12B) → GCM 加密 → {"encrypted":"<b64url>"} 信封
 //   DEK 载荷 alg$key$iv 经平台公钥包装（RSA-OAEP 双 SHA-256+空 label / SM2）→ x-wop-encrypt: L2;dek=...
 //   content-digest 覆盖密文载体（摘要对象 = 线上原始字节）
+//   L2 需要非空 body：body 归一为 none（nil/空串/空字节/typed nil）时构造即拒，
+//   返回配置类 wop.Error（相对旧版是可见行为变更）
 draft, _ = client.BuildRequest("POST", "/gateway/secure.api", body, wop.Level2)
 ```
 

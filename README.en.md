@@ -123,6 +123,8 @@ draft, _ := client.BuildRequest("POST", "/gateway/open.api", body, wop.Level0)
 //   DEK payload alg$key$iv wrapped with the platform public key
 //   (RSA-OAEP dual SHA-256 + empty label / SM2) → x-wop-encrypt: L2;dek=...
 //   content-digest covers the ciphertext carrier (digest object = raw wire bytes)
+//   L2 requires a non-empty body; a none body (nil/empty string/empty bytes/typed nil)
+//   fails at build time with a configuration wop.Error (visible change from older versions)
 draft, _ = client.BuildRequest("POST", "/gateway/secure.api", body, wop.Level2)
 ```
 
