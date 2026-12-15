@@ -143,6 +143,18 @@ client.Do("POST", "/gateway/x", nil, wop.Level0)
 编码失败（chan、func、循环引用等）在签名与任何网络 IO 之前返回配置类 `wop.Error`。
 不承诺跨语言 JSON 字节一致：字段顺序、浮点格式与 Unicode 转义由各语言编码器决定。
 
+DTO 编码保真（附录 O6）：
+
+- 时间：`time.Time`（含 `*time.Time`）输出 `yyyy-MM-dd HH:mm:ss`，亚秒非零追加 `.SSS`（截断到
+  毫秒），带时区值换算到 +08:00 墙钟。Go 无纯日期类型。
+- 十进制：`json.Number` 保留原 digits 且不带指数（`1.10` 输出 `1.10`，`1E+21` 输出
+  `1000000000000000000000`，展开超 4096 字符报配置类错误）；`float32`/`float64` 保持标准库
+  最短往返表示。
+- 逃生口：实现 `json.Marshaler` 或 `encoding.TextMarshaler` 的类型（值或指针接收者）不改写，
+  由自身方法接管。
+- 错误：`NaN`/`±Inf`、chan、func、循环引用、嵌套超过 1000 层、格式化后重复的时间 map 键、
+  未导出匿名指针嵌入等在签名与任何网络 IO 之前返回配置类 `wop.Error`（`Code == wop.CodeConfiguration`）。
+
 可测试性钩子：`WithTimestamp` / `WithNonce` / `WithRandom` 注入确定性随机源后
 `BuildRequest` 同输入字节级一致（幂等重放断言）；生产环境请勿固定随机源——
 GCM 同密钥下 IV 复用即协议不变式 I4 违规。
