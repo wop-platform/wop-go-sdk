@@ -8,6 +8,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,10 +33,22 @@ type fidelityFloat32DTO struct {
 	F float32 `json:"f"`
 }
 
+// bodyWireClient 是断言线上字节用例共用的客户端；L0 线上 body 与套件无关，取签名开销最小的 SM2。
+var bodyWireClient struct {
+	sync.Once
+	client *Client
+}
+
 func buildBodyWire(t *testing.T, body any) []byte {
 	t.Helper()
-	client := newBodyTestClient(t, nil)
-	draft, err := client.BuildRequest("POST", "/gateway/x", body, Level0,
+	bodyWireClient.Do(func() {
+		var err error
+		bodyWireClient.client, err = NewClient(testConfig(t, "WOP-SM2-SM3"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	draft, err := bodyWireClient.client.BuildRequest("POST", "/gateway/x", body, Level0,
 		WithTimestamp(1755900000000), WithNonce("n-enc"))
 	if err != nil {
 		t.Fatalf("BuildRequest: %v", err)
@@ -462,7 +475,7 @@ func TestBuildRequest_CycleAndDepthErrors(t *testing.T) {
 		}
 	})
 	t.Run("嵌套过深", func(t *testing.T) {
-		we := assertEncodingRejected(t, nestedAny(bodyMaxDepth+1))
+		we := assertEncodingRejected(t, nestedAny(1001))
 		if !strings.Contains(we.Message, "嵌套超过") {
 			t.Errorf("Message 应指明嵌套过深: %q", we.Message)
 		}
@@ -481,17 +494,16 @@ func TestBuildRequest_SentinelCollision(t *testing.T) {
 			t.Errorf("Message 应指明占位符冲突: %q", we.Message)
 		}
 	})
-	t.Run("转义引号后的同类文本不改写", func(t *testing.T) {
-		body := struct {
+	t.Run("转义引号后的同类文本同样拒绝", func(t *testing.T) {
+		we := assertEncodingRejected(t, struct {
 			At time.Time `json:"at"`
 			S  string    `json:"s"`
-		}{ts, `x"9000-01-01T00:00:00.000000001+08:00`}
-		want := `{"at":"2026-12-15 17:00:00.123","s":"x\"9000-01-01T00:00:00.000000001+08:00"}`
-		if got := string(buildBodyWire(t, body)); got != want {
-			t.Errorf("wireBody = %s, want %s", got, want)
+		}{ts, `x"9000-01-01T00:00:00.000000001+08:00`})
+		if !strings.Contains(we.Message, "占位符") {
+			t.Errorf("Message 应指明占位符冲突: %q", we.Message)
 		}
 	})
-	t.Run("前缀相同但非占位符的字符串不改写", func(t *testing.T) {
+	t.Run("前缀相同但不含占位标记的字符串不改写", func(t *testing.T) {
 		body := struct {
 			At time.Time `json:"at"`
 			S  string    `json:"s"`
@@ -501,12 +513,12 @@ func TestBuildRequest_SentinelCollision(t *testing.T) {
 			t.Errorf("wireBody = %s, want %s", got, want)
 		}
 	})
-	t.Run("未用到的占位符序号不误伤", func(t *testing.T) {
+	t.Run("不含时间的 body 不做占位符检查", func(t *testing.T) {
 		body := struct {
-			At time.Time `json:"at"`
-			S  string    `json:"s"`
-		}{ts, "9000-01-01T00:00:00.000000002+08:00"}
-		want := `{"at":"2026-12-15 17:00:00.123","s":"9000-01-01T00:00:00.000000002+08:00"}`
+			N json.Number `json:"n"`
+			S string      `json:"s"`
+		}{"1E+21", "9000-01-01T00:00:00.000000001+08:00"}
+		want := `{"n":1000000000000000000000,"s":"9000-01-01T00:00:00.000000001+08:00"}`
 		if got := string(buildBodyWire(t, body)); got != want {
 			t.Errorf("wireBody = %s, want %s", got, want)
 		}
@@ -517,44 +529,43 @@ func TestBodyExpandDecimal(t *testing.T) {
 	cases := []struct {
 		in      string
 		want    string
-		changed bool
 		wantErr bool
 	}{
-		{in: "123", want: "123"},
-		{in: "1.10", want: "1.10"},
-		{in: "0.0000001", want: "0.0000001"},
-		{in: "-123.4500", want: "-123.4500"},
-		{in: "1E+21", want: "1000000000000000000000", changed: true},
-		{in: "1e3", want: "1000", changed: true},
-		{in: "1e-7", want: "0.0000001", changed: true},
-		{in: "1.23e2", want: "123", changed: true},
-		{in: "1.230e2", want: "123.0", changed: true},
-		{in: "-1.5E-2", want: "-0.015", changed: true},
-		{in: "-0.001e3", want: "-1", changed: true},
-		{in: "0e5", want: "0", changed: true},
-		{in: "-0.0e-3", want: "-0", changed: true},
-		{in: "1e0000001", want: "10", changed: true},
-		{in: "1E+0", want: "1", changed: true},
-		{in: "12345e-3", want: "12.345", changed: true},
-		{in: "12345e-9", want: "0.000012345", changed: true},
+		{in: "123"},
+		{in: "1.10"},
+		{in: "0.0000001"},
+		{in: "-123.4500"},
+		{in: "1E+21", want: "1000000000000000000000"},
+		{in: "1e3", want: "1000"},
+		{in: "1e-7", want: "0.0000001"},
+		{in: "1.23e2", want: "123"},
+		{in: "1.230e2", want: "123.0"},
+		{in: "-1.5E-2", want: "-0.015"},
+		{in: "-0.001e3", want: "-1"},
+		{in: "0e5", want: "0"},
+		{in: "-0.0e-3", want: "-0"},
+		{in: "1e0000001", want: "10"},
+		{in: "1E+0", want: "1"},
+		{in: "12345e-3", want: "12.345"},
+		{in: "12345e-9", want: "0.000012345"},
 		{in: "1e5000", wantErr: true},
 		{in: "1e1000000", wantErr: true},
 		{in: "1e-5000", wantErr: true},
-		{in: "1e4095", want: "1" + strings.Repeat("0", 4095), changed: true},
+		{in: "1e4095", want: "1" + strings.Repeat("0", 4095)},
 		{in: "-1e4095", wantErr: true},
-		{in: "0e1000000", want: "0", changed: true},
-		{in: "NaN", want: "NaN"},
-		{in: "1e", want: "1e"},
-		{in: "01", want: "01"},
-		{in: "1.", want: "1."},
-		{in: "+1", want: "+1"},
-		{in: "--1", want: "--1"},
-		{in: "-", want: "-"},
-		{in: "", want: ""},
+		{in: "0e1000000", want: "0"},
+		{in: "NaN"},
+		{in: "1e"},
+		{in: "01"},
+		{in: "1."},
+		{in: "+1"},
+		{in: "--1"},
+		{in: "-"},
+		{in: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
-			got, changed, err := bodyExpandDecimal(tc.in)
+			got, err := bodyExpandDecimal(tc.in)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("应返回错误: got %q", got)
@@ -564,8 +575,8 @@ func TestBodyExpandDecimal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if got != tc.want || changed != tc.changed {
-				t.Errorf("= (%q, %v), want (%q, %v)", got, changed, tc.want, tc.changed)
+			if got != tc.want {
+				t.Errorf("= %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -598,32 +609,10 @@ func TestBuildRequest_NonDeterministicMarshalerError(t *testing.T) {
 	}
 }
 
-func TestSentinelScannerEdges(t *testing.T) {
-	formats := map[string]string{`"9000-x"`: `"y"`}
-	if tok, ok := sentinelTokenAt([]byte(`"9000-`), 0); ok || tok != "" {
-		t.Errorf("未闭合 token = (%q, %v), want empty", tok, ok)
-	}
-	if tok, ok := sentinelTokenAt([]byte(`\\"9000-x"`), 1); ok || tok != "" {
-		t.Errorf("转义引号后 token = (%q, %v), want empty", tok, ok)
-	}
-	if tok, ok := sentinelTokenAt([]byte(`"9000-x"`), 0); !ok || tok != `"9000-x"` {
-		t.Errorf("完整 token = (%q, %v), want (\"9000-x\", true)", tok, ok)
-	}
-	if got := findSentinelToken([]byte(`"9000-`), formats); got != "" {
-		t.Errorf("未闭合哨兵不应命中: %q", got)
-	}
-	if got := findSentinelToken([]byte(`"9000-z"`), formats); got != "" {
-		t.Errorf("未收录的哨兵不应命中: %q", got)
-	}
-	if got := string(replaceSentinelTokens([]byte(`"9000-`), formats)); got != `"9000-` {
-		t.Errorf("replaceSentinelTokens = %q, want unchanged", got)
-	}
-}
-
 func TestBuildRequest_NumberErrorsAndPlacement(t *testing.T) {
 	t.Run("指数过大", func(t *testing.T) {
 		we := assertEncodingRejected(t, fidelityNumberDTO{json.Number("1e1000000")})
-		if !strings.Contains(we.Message, ".Amount") || !strings.Contains(we.Message, "指数") {
+		if !strings.Contains(we.Message, ".Amount") || !strings.Contains(we.Message, "上限") {
 			t.Errorf("Message 应指明位置与原因: %q", we.Message)
 		}
 	})
@@ -805,7 +794,7 @@ func nestedAny(depth int) any {
 }
 
 func TestBuildRequest_ExactMaxDepthPasses(t *testing.T) {
-	body := nestedAny(bodyMaxDepth)
+	body := nestedAny(1000)
 	want, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("json.Marshal: %v", err)
@@ -1039,5 +1028,54 @@ func TestBuildRequest_PointerFieldCopyOnWrite(t *testing.T) {
 	}
 	if string(orig) != `{"at":"2026-12-15T17:00:00.123+08:00"}` || !inner.At.Equal(ts) {
 		t.Errorf("调用方数据被改写: %s", orig)
+	}
+}
+
+type countMarshaler struct{ calls *int }
+
+func (c countMarshaler) MarshalJSON() ([]byte, error) {
+	*c.calls++
+	return []byte(`"m"`), nil
+}
+
+// TestBuildRequest_UnchangedBodyMarshalsOnce 断言无改写的 body 只经一次 encoding/json，
+// 各容器在子树未改写时不得上报改写。
+func TestBuildRequest_UnchangedBodyMarshalsOnce(t *testing.T) {
+	calls := 0
+	n := 7
+	body := struct {
+		M      countMarshaler         `json:"m"`
+		P      *int                   `json:"p"`
+		S      []int                  `json:"s"`
+		E      []int                  `json:"e"`
+		A      [1]int                 `json:"a"`
+		Map    map[string]*int        `json:"map"`
+		Any    any                    `json:"any"`
+		Num    json.Number            `json:"num"`
+		Inner  diffInner              `json:"inner"`
+		Nested []map[string]diffInner `json:"nested"`
+	}{M: countMarshaler{&calls}, P: &n, S: []int{1}, Map: map[string]*int{"a": &n}, Any: diffInner{F: 1},
+		Num: "1.10", Nested: []map[string]diffInner{{"k": {F: 1}}}}
+	if got := string(buildBodyWire(t, body)); strings.Count(got, `:"m"`) != 1 {
+		t.Errorf("wireBody = %s", got)
+	}
+	if calls != 1 {
+		t.Errorf("MarshalJSON 调用次数 = %d, want 1", calls)
+	}
+	for _, b := range []any{
+		&body, []any{body, &n, nil, 1.5, "s"}, map[string]any{"k": body, "p": &n},
+	} {
+		calls = 0
+		buildBodyWire(t, b)
+		if calls != 1 {
+			t.Errorf("%T: MarshalJSON 调用次数 = %d, want 1", b, calls)
+		}
+	}
+}
+
+func TestBuildRequest_MaxYearPasses(t *testing.T) {
+	body := fidelityTimeDTO{time.Date(9999, 12, 31, 15, 59, 59, 0, time.UTC)}
+	if got, want := string(buildBodyWire(t, body)), `{"at":"9999-12-31 23:59:59"}`; got != want {
+		t.Errorf("wireBody = %s, want %s", got, want)
 	}
 }

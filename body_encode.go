@@ -41,6 +41,8 @@ var (
 
 	// bodySentinelBase 是占位时刻起点，序号按纳秒递增。
 	bodySentinelBase = time.Date(9000, 1, 1, 0, 0, 0, 0, bodyCST)
+	// bodySentinelMark 是占位 token 的固定文本；原文出现同一文本即判冲突。
+	bodySentinelMark = []byte(`9000-01-01T00:00:00.`)
 )
 
 const (
@@ -48,8 +50,6 @@ const (
 	bodyMaxDepth = 1000
 	// bodyMaxPlainNumber 是展开后十进制数的最大字符数。
 	bodyMaxPlainNumber = 4096
-	// bodySentinelPrefix 是占位 token 的固定前缀。
-	bodySentinelPrefix = `"9000-`
 	// bodyWallLayout 是 O6.4 无小数时间布局。
 	bodyWallLayout = "2006-01-02 15:04:05"
 	// bodyWallMillis 是 O6.4 毫秒时间布局。
@@ -81,7 +81,6 @@ type bodyMapEntry struct {
 	key, val reflect.Value
 	name     string
 	isTime   bool
-	isPtr    bool
 	changed  bool
 }
 
@@ -93,19 +92,16 @@ func encodeBody(body any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
-		return marshalBodyJSON(body)
-	}
 	raw, err := marshalBodyJSON(marked.Interface())
-	if err != nil {
-		return nil, err
+	if err != nil || !changed || len(enc.formats) == 0 {
+		return raw, err
 	}
 	orig, err := marshalBodyJSON(body)
 	if err != nil {
 		return nil, err
 	}
-	if tok := findSentinelToken(orig, enc.formats); tok != "" {
-		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：正文字符串与内部时间占位符冲突：%s", tok)
+	if bytes.Contains(orig, bodySentinelMark) {
+		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：正文字符串与内部时间占位符冲突")
 	}
 	return replaceSentinelTokens(raw, enc.formats), nil
 }
@@ -128,6 +124,8 @@ func (e *bodyEncoder) mark(v reflect.Value, addr bool) (reflect.Value, bool, err
 		return e.markTime(v)
 	case t == bodyJSONNumberType:
 		return e.markNumber(v)
+	case bodyPointsToLeaf(t):
+		return e.markPointer(v)
 	case bodyOwnsJSONEncoding(t, addr):
 		return v, false, nil
 	case t.Kind() == reflect.Struct:
@@ -136,24 +134,17 @@ func (e *bodyEncoder) mark(v reflect.Value, addr bool) (reflect.Value, bool, err
 		return e.markPointer(v)
 	case t.Kind() == reflect.Interface:
 		return e.markInterface(v)
-	case t.Kind() == reflect.Slice && v.Len() > 0:
-		return e.walk(bodyVisit{v.Type(), v.Pointer()}, func() (reflect.Value, bool, error) {
-			return e.markElements(v, true)
-		})
-	case t.Kind() == reflect.Array:
-		return e.markElements(v, addr)
-	case t.Kind() == reflect.Map && v.Len() > 0:
+	case t.Kind() == reflect.Slice, t.Kind() == reflect.Array:
+		return e.markElements(v, t.Kind() == reflect.Slice || addr)
+	case t.Kind() == reflect.Map:
 		return e.markMap(v)
 	}
 	return v, false, nil
 }
 
-// bodyOwnsJSONEncoding 判定 encoding/json 是否调用类型自带的方法编码该值（O6.7 逃生口）。
-// 指针接收者的方法只在值可寻址时生效；指向 time.Time、json.Number 的指针必须进入，才能改写被指向的值。
+// bodyOwnsJSONEncoding 判定 encoding/json 是否调用类型自带的方法编码该值（O6.7 逃生口）；
+// 指针接收者的方法只在值可寻址时生效。
 func bodyOwnsJSONEncoding(t reflect.Type, addr bool) bool {
-	if t.Kind() == reflect.Pointer && bodyPointsToLeaf(t) {
-		return false
-	}
 	if t.Implements(bodyJSONMarshalerType) || t.Implements(bodyTextMarshalerType) {
 		return true
 	}
@@ -169,6 +160,7 @@ func bodyPointsToLeaf(t reflect.Type) bool {
 	return t == bodyTimeType || t == bodyJSONNumberType
 }
 
+// markTime 把时间换成唯一占位时刻并登记契约文本。
 func (e *bodyEncoder) markTime(v reflect.Value) (reflect.Value, bool, error) {
 	formatted, err := bodyFormatTime(v.Interface().(time.Time))
 	if err != nil {
@@ -177,13 +169,13 @@ func (e *bodyEncoder) markTime(v reflect.Value) (reflect.Value, bool, error) {
 	return reflect.ValueOf(e.addSentinel(formatted)), true, nil
 }
 
+// markNumber 把带指数的 json.Number 展开为不带指数的字面量。
 func (e *bodyEncoder) markNumber(v reflect.Value) (reflect.Value, bool, error) {
-	literal := v.String()
-	plain, changed, err := bodyExpandDecimal(literal)
+	plain, err := bodyExpandDecimal(v.String())
 	if err != nil {
 		return v, false, e.errorf("%v", err)
 	}
-	if !changed {
+	if plain == "" {
 		return v, false, nil
 	}
 	return reflect.ValueOf(json.Number(plain)), true, nil
@@ -196,7 +188,7 @@ func (e *bodyEncoder) addSentinel(formatted string) time.Time {
 	return s
 }
 
-// bodyFormatTime 按 O6.4 返回 +08:00 墙钟形态。
+// bodyFormatTime 按 O6.4 输出 +08:00 墙钟：亚秒非零时带毫秒，更细部分截断。
 func bodyFormatTime(t time.Time) (string, error) {
 	local := t.In(bodyCST)
 	if y := local.Year(); y < 1 || y > 9999 {
@@ -208,16 +200,14 @@ func bodyFormatTime(t time.Time) (string, error) {
 	return local.Format(bodyWallMillis), nil
 }
 
-// bodyExpandDecimal 把 json.Number 字面量展开为不带指数的十进制形式，保留原 digits 与尾随 0。
-func bodyExpandDecimal(s string) (string, bool, error) {
-	if !bodyValidJSONNumber(s) {
-		return s, false, nil
-	}
+// bodyExpandDecimal 把带指数的 json.Number 字面量展开为不带指数的十进制形式，保留原 digits 与尾随 0；
+// 无需展开时返回空串，非法字面量交给 encoding/json 报错。
+func bodyExpandDecimal(s string) (string, error) {
 	eIdx := strings.IndexAny(s, "eE")
-	if eIdx < 0 {
-		return s, false, nil
+	if eIdx < 0 || !json.Valid([]byte(s)) {
+		return "", nil
 	}
-	neg := strings.HasPrefix(s, "-")
+	neg := s[0] == '-'
 	mantissa := strings.TrimPrefix(s[:eIdx], "-")
 	intPart, fracPart := mantissa, ""
 	if dot := strings.IndexByte(mantissa, '.'); dot >= 0 {
@@ -226,21 +216,14 @@ func bodyExpandDecimal(s string) (string, bool, error) {
 	digits := strings.TrimLeft(intPart+fracPart, "0")
 	if digits == "" {
 		if neg {
-			return "-0", true, nil
+			return "-0", nil
 		}
-		return "0", true, nil
+		return "0", nil
 	}
-	expPart := s[eIdx+1:]
-	expDigits := strings.TrimLeft(strings.TrimLeft(expPart, "+-"), "0")
-	if len(expDigits) > 6 {
-		return "", false, fmt.Errorf("json.Number 指数过大：%q", s)
-	}
-	exp := 0
-	for i := 0; i < len(expDigits); i++ {
-		exp = exp*10 + int(expDigits[i]-'0')
-	}
-	if strings.HasPrefix(expPart, "-") {
-		exp = -exp
+	// 非零尾数配超大指数，展开后必超长度上限，提前拒绝以免构造超长串。
+	exp, err := strconv.Atoi(s[eIdx+1:])
+	if err != nil || exp > bodyMaxPlainNumber || exp < -bodyMaxPlainNumber {
+		return "", fmt.Errorf("json.Number 展开后长度超过上限：%q", s)
 	}
 	leading := len(intPart) + len(fracPart) - len(digits)
 	// pointPos 是小数点相对 digits 起点的位置，不大于 0 时需要补前导零。
@@ -258,54 +241,9 @@ func bodyExpandDecimal(s string) (string, bool, error) {
 		out = "-" + out
 	}
 	if len(out) > bodyMaxPlainNumber {
-		return "", false, fmt.Errorf("json.Number 展开后长度超过上限：%q", s)
+		return "", fmt.Errorf("json.Number 展开后长度超过上限：%q", s)
 	}
-	return out, true, nil
-}
-
-// bodyValidJSONNumber 判定 s 符合 JSON 十进制数字文法。
-func bodyValidJSONNumber(s string) bool {
-	i := 0
-	if i < len(s) && s[i] == '-' {
-		i++
-	}
-	if i >= len(s) {
-		return false
-	}
-	switch {
-	case s[i] == '0':
-		i++
-	case s[i] >= '1' && s[i] <= '9':
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-	default:
-		return false
-	}
-	if i < len(s) && s[i] == '.' {
-		i++
-		start := i
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-		if i == start {
-			return false
-		}
-	}
-	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
-		i++
-		if i < len(s) && (s[i] == '+' || s[i] == '-') {
-			i++
-		}
-		start := i
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-		if i == start {
-			return false
-		}
-	}
-	return i == len(s)
+	return out, nil
 }
 
 // markStruct 改写结构体的字段后返回副本；未改写时复用原值。
@@ -390,7 +328,7 @@ func (e *bodyEncoder) markField(path []int, index int, sf reflect.StructField, f
 // bodyOmitZero 判断 tag 是否带 omitzero 选项；选项列表中的完整一词才算。
 func bodyOmitZero(tag reflect.StructTag) bool {
 	_, opts, _ := strings.Cut(tag.Get("json"), ",")
-	return slices.Contains(strings.Split(opts, ","), "omitzero")
+	return strings.Contains(","+opts+",", ",omitzero,")
 }
 
 // bodyIsZero 判定 omitzero 字段是否被 encoding/json 省略：类型自带 IsZero 时以其为准，否则取反射零值。
@@ -412,19 +350,20 @@ func bodyIsZero(t reflect.Type, v reflect.Value) bool {
 }
 
 // bodySetPath 沿字段路径把 val 写入副本 out，返回无法写入的字段名（空串表示写入成功）。
-// 路径中间的指针字段只可能是未导出的匿名指针嵌入，无法写入。
 func bodySetPath(out reflect.Value, path []int, val reflect.Value) string {
 	f := out.Field(path[0])
 	if len(path) == 1 {
 		f.Set(val)
 		return ""
 	}
+	// 路径中间的指针字段只可能是未导出的匿名指针嵌入，无法写入。
 	if f.Kind() == reflect.Pointer {
 		return out.Type().Field(path[0]).Name
 	}
 	return bodySetPath(f, path[1:], val)
 }
 
+// markPointer 改写指针指向的值并返回新指针；nil 指针与未改写的指向保持原值。
 func (e *bodyEncoder) markPointer(v reflect.Value) (reflect.Value, bool, error) {
 	if v.IsNil() {
 		return v, false, nil
@@ -456,37 +395,40 @@ func (e *bodyEncoder) markInterface(v reflect.Value) (reflect.Value, bool, error
 
 // markElements 逐个改写切片或数组的元素；切片元素恒可寻址，数组元素继承数组自身的可寻址性。
 func (e *bodyEncoder) markElements(v reflect.Value, elemAddr bool) (reflect.Value, bool, error) {
-	if !e.enter() {
-		return v, false, e.errorf("嵌套超过 %d 层", bodyMaxDepth)
-	}
-	defer e.leave()
-	if v.Len() == 0 {
-		return v, false, nil
-	}
-	out, copied := v, false
-	for i := 0; i < v.Len(); i++ {
-		e.path = append(e.path, "["+strconv.Itoa(i)+"]")
-		nv, changed, err := e.mark(v.Index(i), elemAddr)
-		e.path = e.path[:len(e.path)-1]
-		if err != nil {
-			return v, false, err
+	enter := func() (reflect.Value, bool, error) {
+		if !e.enter() {
+			return v, false, e.errorf("嵌套超过 %d 层", bodyMaxDepth)
 		}
-		if !changed {
-			continue
-		}
-		if !copied {
-			copied = true
-			if v.Kind() == reflect.Slice {
-				out = reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-				reflect.Copy(out, v)
-			} else {
-				out = reflect.New(v.Type()).Elem()
-				out.Set(v)
+		defer e.leave()
+		out, changed := v, false
+		for i := 0; i < v.Len(); i++ {
+			e.path = append(e.path, "["+strconv.Itoa(i)+"]")
+			nv, c, err := e.mark(v.Index(i), elemAddr)
+			e.path = e.path[:len(e.path)-1]
+			if err != nil {
+				return v, false, err
 			}
+			if !c {
+				continue
+			}
+			if !changed {
+				changed = true
+				if v.Kind() == reflect.Slice {
+					out = reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+					reflect.Copy(out, v)
+				} else {
+					out = reflect.New(v.Type()).Elem()
+					out.Set(v)
+				}
+			}
+			out.Index(i).Set(nv)
 		}
-		out.Index(i).Set(nv)
+		return out, changed, nil
 	}
-	return out, copied, nil
+	if v.Kind() == reflect.Slice {
+		return e.walk(bodyVisit{v.Type(), v.Pointer()}, enter)
+	}
+	return enter()
 }
 
 // markMap 改写 map 的时间键与时间值；时间键按契约文本升序分配占位符，保证同输入的线上键序确定。
@@ -501,12 +443,11 @@ func (e *bodyEncoder) markMap(v reflect.Value) (reflect.Value, bool, error) {
 			names   = map[string]bool{} // JSON 名称 → 是否时间键
 		)
 		for iter := v.MapRange(); iter.Next(); {
-			k, val := iter.Key(), iter.Value()
-			e.path = append(e.path, "["+fmt.Sprint(k)+"]")
-			ent := bodyMapEntry{key: k, val: val}
-			err := e.markMapKey(k, names, &ent)
+			ent := bodyMapEntry{key: iter.Key(), val: iter.Value()}
+			e.path = append(e.path, "["+fmt.Sprint(ent.key)+"]")
+			err := e.nameMapKey(ent.key, names, &ent)
 			if err == nil {
-				ent.val, ent.changed, err = e.mark(val, false)
+				ent.val, ent.changed, err = e.mark(ent.val, false)
 			}
 			e.path = e.path[:len(e.path)-1]
 			if err != nil {
@@ -514,88 +455,83 @@ func (e *bodyEncoder) markMap(v reflect.Value) (reflect.Value, bool, error) {
 			}
 			entries = append(entries, ent)
 		}
-		var timeIdx []int
-		for i := range entries {
-			if entries[i].isTime {
-				timeIdx = append(timeIdx, i)
-			}
-		}
-		slices.SortFunc(timeIdx, func(a, b int) int { return cmp.Compare(entries[a].name, entries[b].name) })
-		for _, i := range timeIdx {
-			entries[i].key = bodySentinelKey(e.addSentinel(entries[i].name), entries[i].isPtr)
-			entries[i].changed = true
-		}
-		changed := false
-		for i := range entries {
-			changed = changed || entries[i].changed
-		}
-		if !changed {
-			return v, false, nil
-		}
-		out := reflect.MakeMapWithSize(v.Type(), len(entries))
-		for _, ent := range entries {
-			out.SetMapIndex(ent.key, ent.val)
-		}
-		return out, true, nil
+		return e.rebuildMap(v, entries)
 	})
 }
 
-// markMapKey 解析键的 JSON 名称并登记；时间键记下契约文本，稍后按文本排序分配占位符。
-func (e *bodyEncoder) markMapKey(k reflect.Value, names map[string]bool, ent *bodyMapEntry) error {
-	name, isTime, isPtr, ok, err := bodyMapKeyName(k)
+// nameMapKey 解析键的 JSON 名称并登记重名；时间键与任何同名键并存都会在 JSON 中相互覆盖。
+func (e *bodyEncoder) nameMapKey(k reflect.Value, names map[string]bool, ent *bodyMapEntry) error {
+	name, isTime, ok, err := bodyMapKeyName(k)
 	if err != nil {
 		return e.errorf("%v", err)
 	}
-	if !ok {
-		return nil
-	}
-	if prev, dup := names[name]; dup && (prev || isTime) {
+	if prev, dup := names[name]; ok && dup && (prev || isTime) {
 		return e.errorf("map 键 %q 在 JSON 中重复", name)
 	}
-	names[name] = isTime
-	ent.name, ent.isTime, ent.isPtr = name, isTime, isPtr
+	if ok {
+		names[name] = isTime
+		ent.name, ent.isTime = name, isTime
+	}
 	return nil
 }
 
-// bodyMapKeyName 按 encoding/json 的取名规则返回键的 JSON 名称。
-// 时间键另返回契约文本；ok=false 表示编码器不支持该键，交给 encoding/json 报错。
-func bodyMapKeyName(k reflect.Value) (name string, isTime, isPtr, ok bool, err error) {
+// bodyMapKeyName 按 encoding/json 的取名规则返回键的 JSON 名称，时间键另报 isTime；
+// ok=false 表示该键不参与重名检查。
+func bodyMapKeyName(k reflect.Value) (name string, isTime, ok bool, err error) {
 	dyn := k
 	if k.Kind() == reflect.Interface && !k.IsNil() {
 		dyn = k.Elem()
 	}
-	switch dyn.Type() {
-	case bodyTimeType:
-	case bodyTimePtrType:
-		if dyn.IsNil() {
-			return "", false, false, true, nil
-		}
-		dyn, isPtr = dyn.Elem(), true
-	default:
-		if dyn.Kind() == reflect.String {
-			return dyn.String(), false, false, true, nil
-		}
-		tm, isText := k.Interface().(encoding.TextMarshaler)
-		if !isText {
-			return "", false, false, false, nil
-		}
-		if k.Kind() == reflect.Pointer && k.IsNil() {
-			return "", false, false, true, nil
-		}
-		text, err := tm.MarshalText()
-		return string(text), false, false, err == nil, err
+	if dyn.Type() == bodyTimePtrType && !dyn.IsNil() {
+		dyn = dyn.Elem()
 	}
-	name, err = bodyFormatTime(dyn.Interface().(time.Time))
-	return name, true, isPtr, err == nil, err
+	if dyn.Type() == bodyTimeType {
+		name, err := bodyFormatTime(dyn.Interface().(time.Time))
+		return name, true, err == nil, err
+	}
+	if dyn.Kind() == reflect.String {
+		return dyn.String(), false, true, nil
+	}
+	tm, isText := k.Interface().(encoding.TextMarshaler)
+	if !isText {
+		return "", false, false, nil
+	}
+	if k.Kind() == reflect.Pointer && k.IsNil() {
+		return "", false, true, nil
+	}
+	text, err := tm.MarshalText()
+	return string(text), false, err == nil, err
 }
 
-// bodySentinelKey 生成与原时间键同形态的占位键：值键换占位时刻，指针键换指向占位时刻的新指针。
-func bodySentinelKey(sentinel time.Time, ptr bool) reflect.Value {
-	if !ptr {
-		return reflect.ValueOf(sentinel)
+// rebuildMap 按契约文本升序给时间键分配占位符并重建 map；无改写时返回原 map。
+func (e *bodyEncoder) rebuildMap(v reflect.Value, entries []bodyMapEntry) (reflect.Value, bool, error) {
+	slices.SortStableFunc(entries, func(a, b bodyMapEntry) int { return cmp.Compare(a.name, b.name) })
+	changed := false
+	for i := range entries {
+		if entries[i].isTime {
+			entries[i].key = bodySentinelKey(v.Type().Key(), e.addSentinel(entries[i].name))
+			entries[i].changed = true
+		}
+		changed = changed || entries[i].changed
+	}
+	if !changed {
+		return v, false, nil
+	}
+	out := reflect.MakeMapWithSize(v.Type(), len(entries))
+	for _, ent := range entries {
+		out.SetMapIndex(ent.key, ent.val)
+	}
+	return out, true, nil
+}
+
+// bodySentinelKey 生成占位键：值形态可作键时用占位时刻，否则用指向占位时刻的新指针。
+func bodySentinelKey(keyType reflect.Type, sentinel time.Time) reflect.Value {
+	sv := reflect.ValueOf(sentinel)
+	if keyType == bodyTimeType || (keyType.Kind() == reflect.Interface && sv.Type().Implements(keyType)) {
+		return sv
 	}
 	pv := reflect.New(bodyTimeType)
-	pv.Elem().Set(reflect.ValueOf(sentinel))
+	pv.Elem().Set(sv)
 	return pv
 }
 
@@ -616,10 +552,12 @@ func (e *bodyEncoder) enter() bool {
 	return e.depth <= bodyMaxDepth
 }
 
+// leave 退出一层容器。
 func (e *bodyEncoder) leave() {
 	e.depth--
 }
 
+// errorf 生成带位置（字段路径）的配置类错误；顶层位置记为根。
 func (e *bodyEncoder) errorf(format string, args ...any) error {
 	loc := strings.Join(e.path, "")
 	if loc == "" {
@@ -628,66 +566,18 @@ func (e *bodyEncoder) errorf(format string, args ...any) error {
 	return newError(CodeConfiguration, "请求 body JSON 编码失败（位置 %s）：%s", loc, fmt.Sprintf(format, args...))
 }
 
-// escapedQuoteAt 判断 buf[pos] 的引号是否处在字符串内部（前面是奇数个反斜杠）。
-func escapedQuoteAt(buf []byte, pos int) bool {
-	n := 0
-	for pos > 0 && buf[pos-1] == '\\' {
-		n++
-		pos--
-	}
-	return n%2 == 1
-}
-
-// sentinelTokenAt 判断 pos 是否为占位符 token 的起点，是则返回带引号的完整 token。
-func sentinelTokenAt(buf []byte, pos int) (string, bool) {
-	if !bytes.HasPrefix(buf[pos:], []byte(bodySentinelPrefix)) || escapedQuoteAt(buf, pos) {
-		return "", false
-	}
-	end := bytes.IndexByte(buf[pos+len(bodySentinelPrefix):], '"')
-	if end < 0 {
-		return "", false
-	}
-	return string(buf[pos : pos+len(bodySentinelPrefix)+end+1]), true
-}
-
-// findSentinelToken 返回 buf 中首个被收录的占位符 token；未收录的同前缀文本不算命中。
-func findSentinelToken(buf []byte, formats map[string]string) string {
-	prefix := []byte(bodySentinelPrefix)
-	for pos := 0; pos+len(prefix) <= len(buf); {
-		start := bytes.Index(buf[pos:], prefix)
+// replaceSentinelTokens 把 raw 中的占位 token 换成契约文本；调用方已确认原文不含占位标记。
+func replaceSentinelTokens(raw []byte, formats map[string]string) []byte {
+	out := make([]byte, 0, len(raw))
+	for {
+		start := bytes.Index(raw, bodySentinelMark)
 		if start < 0 {
-			return ""
+			return append(out, raw...)
 		}
-		start += pos
-		if tok, ok := sentinelTokenAt(buf, start); ok {
-			if _, hit := formats[tok]; hit {
-				return tok
-			}
-		}
-		pos = start + len(prefix)
+		end := start + bytes.IndexByte(raw[start:], '"')
+		lit := formats[string(raw[start-1:end+1])]
+		out = append(out, raw[:start-1]...)
+		out = append(out, lit...)
+		raw = raw[end+1:]
 	}
-	return ""
-}
-
-// replaceSentinelTokens 把 buf 中被收录的占位符 token 换成契约文本，其余字节原样保留。
-func replaceSentinelTokens(buf []byte, formats map[string]string) []byte {
-	prefix := []byte(bodySentinelPrefix)
-	out := make([]byte, 0, len(buf))
-	for pos := 0; pos < len(buf); {
-		start := bytes.Index(buf[pos:], prefix)
-		if start < 0 {
-			return append(out, buf[pos:]...)
-		}
-		start += pos
-		out = append(out, buf[pos:start]...)
-		tok, ok := sentinelTokenAt(buf, start)
-		if lit, hit := formats[tok]; ok && hit {
-			out = append(out, lit...)
-			pos = start + len(tok)
-			continue
-		}
-		out = append(out, buf[start])
-		pos = start + 1
-	}
-	return out
 }
