@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -27,22 +28,29 @@ var (
 	bodyCST = time.FixedZone("CST", 8*3600)
 
 	// bodyTimeType 是 time.Time 的反射类型。
-	bodyTimeType = reflect.TypeOf(time.Time{})
+	bodyTimeType = reflect.TypeFor[time.Time]()
 	// bodyTimePtrType 是 *time.Time 的反射类型。
-	bodyTimePtrType = reflect.TypeOf((*time.Time)(nil))
+	bodyTimePtrType = reflect.TypeFor[*time.Time]()
 	// bodyJSONNumberType 是 json.Number 的反射类型。
-	bodyJSONNumberType = reflect.TypeOf(json.Number(""))
+	bodyJSONNumberType = reflect.TypeFor[json.Number]()
 	// bodyJSONMarshalerType 是 json.Marshaler 的接口类型。
-	bodyJSONMarshalerType = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+	bodyJSONMarshalerType = reflect.TypeFor[json.Marshaler]()
 	// bodyTextMarshalerType 是 encoding.TextMarshaler 的接口类型。
-	bodyTextMarshalerType = reflect.TypeOf((*encoding.TextMarshaler)(nil)).Elem()
+	bodyTextMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
 	// bodyIsZeroerType 是 bodyIsZeroer 的接口类型。
-	bodyIsZeroerType = reflect.TypeOf((*bodyIsZeroer)(nil)).Elem()
+	bodyIsZeroerType = reflect.TypeFor[bodyIsZeroer]()
 
 	// bodySentinelBase 是占位时刻起点，序号按纳秒递增。
 	bodySentinelBase = time.Date(9000, 1, 1, 0, 0, 0, 0, bodyCST)
 	// bodySentinelMark 是占位 token 的固定文本；原文出现同一文本即判冲突。
 	bodySentinelMark = []byte(`9000-01-01T00:00:00.`)
+
+	// errBodyCycle 表示同一指针在当前遍历路径上重复出现。
+	errBodyCycle = errors.New("存在循环引用")
+	// errBodyTooDeep 表示容器嵌套超过 bodyMaxDepth 层。
+	errBodyTooDeep = fmt.Errorf("嵌套超过 %d 层", bodyMaxDepth)
+	// errBodyUnwritableEmbed 表示时间位于未导出的匿名指针嵌入，无法写入副本。
+	errBodyUnwritableEmbed = errors.New("未导出的匿名指针嵌入，无法改写其中的时间")
 )
 
 const (
@@ -50,6 +58,8 @@ const (
 	bodyMaxDepth = 1000
 	// bodyMaxPlainNumber 是展开后十进制数的最大字符数。
 	bodyMaxPlainNumber = 4096
+	// bodyMaxExponent 是参与展开的指数绝对值上限，超出即拒绝以免构造超长串。
+	bodyMaxExponent = 999999
 	// bodyWallLayout 是 O6.4 无小数时间布局。
 	bodyWallLayout = "2006-01-02 15:04:05"
 	// bodyWallMillis 是 O6.4 毫秒时间布局。
@@ -93,12 +103,15 @@ func encodeBody(body any) ([]byte, error) {
 		return nil, err
 	}
 	raw, err := marshalBodyJSON(marked.Interface())
-	if err != nil || !changed || len(enc.formats) == 0 {
+	if err != nil || !changed {
 		return raw, err
 	}
 	orig, err := marshalBodyJSON(body)
 	if err != nil {
 		return nil, err
+	}
+	if len(enc.formats) == 0 {
+		return raw, nil
 	}
 	if bytes.Contains(orig, bodySentinelMark) {
 		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：正文字符串与内部时间占位符冲突")
@@ -164,7 +177,7 @@ func bodyPointsToLeaf(t reflect.Type) bool {
 func (e *bodyEncoder) markTime(v reflect.Value) (reflect.Value, bool, error) {
 	formatted, err := bodyFormatTime(v.Interface().(time.Time))
 	if err != nil {
-		return v, false, e.errorf("%v", err)
+		return v, false, e.locate(err)
 	}
 	return reflect.ValueOf(e.addSentinel(formatted)), true, nil
 }
@@ -173,7 +186,7 @@ func (e *bodyEncoder) markTime(v reflect.Value) (reflect.Value, bool, error) {
 func (e *bodyEncoder) markNumber(v reflect.Value) (reflect.Value, bool, error) {
 	plain, err := bodyExpandDecimal(v.String())
 	if err != nil {
-		return v, false, e.errorf("%v", err)
+		return v, false, e.locate(err)
 	}
 	if plain == "" {
 		return v, false, nil
@@ -220,10 +233,9 @@ func bodyExpandDecimal(s string) (string, error) {
 		}
 		return "0", nil
 	}
-	// 非零尾数配超大指数，展开后必超长度上限，提前拒绝以免构造超长串。
 	exp, err := strconv.Atoi(s[eIdx+1:])
-	if err != nil || exp > bodyMaxPlainNumber || exp < -bodyMaxPlainNumber {
-		return "", fmt.Errorf("json.Number 展开后长度超过上限：%q", s)
+	if err != nil || exp > bodyMaxExponent || exp < -bodyMaxExponent {
+		return "", fmt.Errorf("json.Number 指数过大：%q", s)
 	}
 	leading := len(intPart) + len(fracPart) - len(digits)
 	// pointPos 是小数点相对 digits 起点的位置，不大于 0 时需要补前导零。
@@ -249,7 +261,7 @@ func bodyExpandDecimal(s string) (string, error) {
 // markStruct 改写结构体的字段后返回副本；未改写时复用原值。
 func (e *bodyEncoder) markStruct(v reflect.Value, addr bool) (reflect.Value, bool, error) {
 	if !e.enter() {
-		return v, false, e.errorf("嵌套超过 %d 层", bodyMaxDepth)
+		return v, false, e.locate(errBodyTooDeep)
 	}
 	defer e.leave()
 	var edits []bodyEdit
@@ -264,7 +276,7 @@ func (e *bodyEncoder) markStruct(v reflect.Value, addr bool) (reflect.Value, boo
 	for _, ed := range edits {
 		if name := bodySetPath(out, ed.path, ed.val); name != "" {
 			e.path = append(e.path, "."+name)
-			err := e.errorf("未导出的匿名指针嵌入，无法改写其中的时间")
+			err := e.locate(errBodyUnwritableEmbed)
 			e.path = e.path[:len(e.path)-1]
 			return v, false, err
 		}
@@ -397,7 +409,7 @@ func (e *bodyEncoder) markInterface(v reflect.Value) (reflect.Value, bool, error
 func (e *bodyEncoder) markElements(v reflect.Value, elemAddr bool) (reflect.Value, bool, error) {
 	enter := func() (reflect.Value, bool, error) {
 		if !e.enter() {
-			return v, false, e.errorf("嵌套超过 %d 层", bodyMaxDepth)
+			return v, false, e.locate(errBodyTooDeep)
 		}
 		defer e.leave()
 		out, changed := v, false
@@ -435,7 +447,7 @@ func (e *bodyEncoder) markElements(v reflect.Value, elemAddr bool) (reflect.Valu
 func (e *bodyEncoder) markMap(v reflect.Value) (reflect.Value, bool, error) {
 	return e.walk(bodyVisit{v.Type(), v.Pointer()}, func() (reflect.Value, bool, error) {
 		if !e.enter() {
-			return v, false, e.errorf("嵌套超过 %d 层", bodyMaxDepth)
+			return v, false, e.locate(errBodyTooDeep)
 		}
 		defer e.leave()
 		var (
@@ -463,10 +475,10 @@ func (e *bodyEncoder) markMap(v reflect.Value) (reflect.Value, bool, error) {
 func (e *bodyEncoder) nameMapKey(k reflect.Value, names map[string]bool, ent *bodyMapEntry) error {
 	name, isTime, ok, err := bodyMapKeyName(k)
 	if err != nil {
-		return e.errorf("%v", err)
+		return e.locate(err)
 	}
 	if prev, dup := names[name]; ok && dup && (prev || isTime) {
-		return e.errorf("map 键 %q 在 JSON 中重复", name)
+		return e.locate(fmt.Errorf("map 键 %q 在 JSON 中重复", name))
 	}
 	if ok {
 		names[name] = isTime
@@ -538,7 +550,7 @@ func bodySentinelKey(keyType reflect.Type, sentinel time.Time) reflect.Value {
 // walk 进入可能成环的引用：同一指针已在当前路径上即为循环引用。
 func (e *bodyEncoder) walk(visit bodyVisit, enter func() (reflect.Value, bool, error)) (reflect.Value, bool, error) {
 	if _, cycle := e.stack[visit]; cycle {
-		return reflect.Value{}, false, e.errorf("存在循环引用")
+		return reflect.Value{}, false, e.locate(errBodyCycle)
 	}
 	e.stack[visit] = struct{}{}
 	out, changed, err := enter()
@@ -557,13 +569,13 @@ func (e *bodyEncoder) leave() {
 	e.depth--
 }
 
-// errorf 生成带位置（字段路径）的配置类错误；顶层位置记为根。
-func (e *bodyEncoder) errorf(format string, args ...any) error {
+// locate 给错误补上位置（字段路径）并归为配置类错误；顶层位置记为根。
+func (e *bodyEncoder) locate(err error) error {
 	loc := strings.Join(e.path, "")
 	if loc == "" {
 		loc = "根"
 	}
-	return newError(CodeConfiguration, "请求 body JSON 编码失败（位置 %s）：%s", loc, fmt.Sprintf(format, args...))
+	return newError(CodeConfiguration, "请求 body JSON 编码失败（位置 %s）：%v", loc, err)
 }
 
 // replaceSentinelTokens 把 raw 中的占位 token 换成契约文本；调用方已确认原文不含占位标记。

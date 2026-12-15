@@ -301,6 +301,18 @@ func TestBuildRequest_TimePositions(t *testing.T) {
 		}{ts}, `{"at":` + formatted + `}`},
 		{"Marshaler 逃生口", escapeJSONTime{ts}, `"2026-12-15T17:00:00.123+08:00"`},
 		{"TextMarshaler 逃生口", escapeTextTime(ts), `"text"`},
+		{"json:\"-\" 字段在前不截断后续字段", struct {
+			Skipped time.Time `json:"-"`
+			At      time.Time `json:"at"`
+		}{ts, ts}, `{"at":` + formatted + `}`},
+		{"未导出字段在前不截断后续字段", hiddenFirst{1, ts}, `{"at":` + formatted + `}`},
+		{"slice 混合元素", []any{ts, "x"}, `[` + formatted + `,"x"]`},
+		{"array 混合元素", [2]any{ts, "x"}, `[` + formatted + `,"x"]`},
+		{"未导出匿名值嵌入内的指针接收 Marshaler", &hiddenEsc{escHolder{ptrEsc{&ptrEmbeddedBase{When: ts}}}}, `{"p":"esc"}`},
+		{"指针内指针接收 Marshaler 字段", &struct {
+			P ptrEsc `json:"p"`
+		}{ptrEsc{&ptrEmbeddedBase{When: ts}}}, `{"p":"esc"}`},
+		{"map 值 slice 内指针接收 Marshaler", map[string][]ptrEsc{"k": {{&ptrEmbeddedBase{When: ts}}}}, `{"k":["esc"]}`},
 		{"指针 Marshaler 逃生口", struct {
 			P *escapePtrJSON `json:"p"`
 		}{&escapePtrJSON{ts}}, `{"p":"ptr"}`},
@@ -341,7 +353,7 @@ func TestBuildRequest_TimeErrors(t *testing.T) {
 	})
 	t.Run("年份 0 顶层拒绝", func(t *testing.T) {
 		we := assertEncodingRejected(t, time.Date(0, 12, 15, 17, 0, 0, 0, cst))
-		if !strings.Contains(we.Message, "年份") || !strings.Contains(we.Message, "位置 根") {
+		if !strings.Contains(we.Message, "年份") || !strings.Contains(we.Message, "位置 根）") {
 			t.Errorf("Message 应指明年份与根位置: %q", we.Message)
 		}
 	})
@@ -359,7 +371,7 @@ func TestBuildRequest_TimeErrors(t *testing.T) {
 	})
 	t.Run("顶层时间越界位置为根", func(t *testing.T) {
 		we := assertEncodingRejected(t, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
-		if !strings.Contains(we.Message, "位置 根") {
+		if !strings.Contains(we.Message, "位置 根）") {
 			t.Errorf("Message 应指明根位置: %q", we.Message)
 		}
 	})
@@ -552,6 +564,9 @@ func TestBodyExpandDecimal(t *testing.T) {
 		{in: "1e1000000", wantErr: true},
 		{in: "1e-5000", wantErr: true},
 		{in: "1e4095", want: "1" + strings.Repeat("0", 4095)},
+		{in: "0.1e4096", want: "1" + strings.Repeat("0", 4095)},
+		{in: "12e-2", want: "0.12"},
+		{in: "1e999999", wantErr: true},
 		{in: "-1e4095", wantErr: true},
 		{in: "0e1000000", want: "0"},
 		{in: "NaN"},
@@ -612,7 +627,7 @@ func TestBuildRequest_NonDeterministicMarshalerError(t *testing.T) {
 func TestBuildRequest_NumberErrorsAndPlacement(t *testing.T) {
 	t.Run("指数过大", func(t *testing.T) {
 		we := assertEncodingRejected(t, fidelityNumberDTO{json.Number("1e1000000")})
-		if !strings.Contains(we.Message, ".Amount") || !strings.Contains(we.Message, "上限") {
+		if !strings.Contains(we.Message, ".Amount") || !strings.Contains(we.Message, "指数") {
 			t.Errorf("Message 应指明位置与原因: %q", we.Message)
 		}
 	})
@@ -977,6 +992,9 @@ func TestBuildRequest_OmitZeroFields(t *testing.T) {
 		{"声明 IsZero 的接口：非零改写", struct {
 			W isZeroable `json:"w,omitzero"`
 		}{zeroableWindow{Start: ts, Open: true}}, `{"w":{"start":` + formatted + `,"open":true}}`},
+		{"接口 nil 省略", struct {
+			W any `json:"w,omitzero"`
+		}{nil}, `{}`},
 		{"反射零值：零结构体省略", struct {
 			W fidelityTimeDTO `json:"w,omitzero"`
 		}{}, `{}`},
@@ -1077,5 +1095,90 @@ func TestBuildRequest_MaxYearPasses(t *testing.T) {
 	body := fidelityTimeDTO{time.Date(9999, 12, 31, 15, 59, 59, 0, time.UTC)}
 	if got, want := string(buildBodyWire(t, body)), `{"at":"9999-12-31 23:59:59"}`; got != want {
 		t.Errorf("wireBody = %s, want %s", got, want)
+	}
+}
+
+type hiddenFirst struct {
+	hidden int
+	At     time.Time `json:"at"`
+}
+
+type ptrEsc struct {
+	*ptrEmbeddedBase
+}
+
+func (*ptrEsc) MarshalJSON() ([]byte, error) { return []byte(`"esc"`), nil }
+
+type escHolder struct {
+	P ptrEsc `json:"p"`
+}
+
+type hiddenEsc struct {
+	escHolder
+}
+
+func TestBuildRequest_EncodingErrorPositions(t *testing.T) {
+	bad := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		body any
+		want string
+	}{
+		{"嵌套结构体", nestedTimeDTO{fidelityTimeDTO{bad}}, "位置 .Inner.At）"},
+		{"slice 元素", []fidelityTimeDTO{{bad}}, "位置 [0].At）"},
+		{"map 值", map[string]fidelityTimeDTO{"k": {bad}}, "位置 [k].At）"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			we := assertEncodingRejected(t, tc.body)
+			if !strings.Contains(we.Message, tc.want) {
+				t.Errorf("Message 应含 %q: %q", tc.want, we.Message)
+			}
+		})
+	}
+}
+
+type firstFailMarshaler struct{ calls *int }
+
+func (f firstFailMarshaler) MarshalJSON() ([]byte, error) {
+	*f.calls++
+	if *f.calls == 1 {
+		return nil, errors.New("first call fails")
+	}
+	return []byte(`"ok"`), nil
+}
+
+// TestBuildRequest_MarkedBodyEncodeFailureIsError 断言改写后的 body 编码失败必须报错，不得带着空 body 继续。
+func TestBuildRequest_MarkedBodyEncodeFailureIsError(t *testing.T) {
+	calls, transportCalls := 0, 0
+	transport := TransportFunc(func(RequestDraft) (TransportResponse, error) {
+		transportCalls++
+		return TransportResponse{}, nil
+	})
+	client := newBodyTestClient(t, transport)
+	body := struct {
+		At time.Time          `json:"at"`
+		F  firstFailMarshaler `json:"f"`
+	}{time.Date(2026, 12, 15, 17, 0, 0, 0, time.FixedZone("CST", 8*3600)), firstFailMarshaler{&calls}}
+	draft, err := client.BuildRequest("POST", "/gateway/x", body, Level0, WithNonce("n-first-fail"))
+	requireEncodingError(t, err)
+	if draft.Method != "" || draft.WireBody != nil || transportCalls != 0 {
+		t.Errorf("编码失败不得产生草稿或发起 IO: %+v calls=%d", draft, transportCalls)
+	}
+}
+
+// TestBuildRequest_SliceCopyOnWrite 断言改写 slice 元素不触碰调用方的切片。
+func TestBuildRequest_SliceCopyOnWrite(t *testing.T) {
+	ts := time.Date(2026, 12, 15, 17, 0, 0, 123000000, time.FixedZone("CST", 8*3600))
+	body := []time.Time{ts}
+	if got, want := string(buildBodyWire(t, body)), `["2026-12-15 17:00:00.123"]`; got != want {
+		t.Errorf("wireBody = %s, want %s", got, want)
+	}
+	after, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != `["2026-12-15T17:00:00.123+08:00"]` {
+		t.Errorf("调用方 slice 被改写: %s", after)
 	}
 }
