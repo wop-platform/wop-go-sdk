@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,9 @@ func TestBuildRequest_EncodingFidelityVectors(t *testing.T) {
 
 func TestBuildRequest_V13BinaryFloatRoundTrip(t *testing.T) {
 	wire := buildBodyWire(t, fidelityFloatDTO{F: 0.1})
+	if string(wire) != `{"f":0.1}` {
+		t.Errorf("wireBody = %s, want 标准库最短往返表示 {\"f\":0.1}", wire)
+	}
 	var got fidelityFloatDTO
 	if err := json.Unmarshal(wire, &got); err != nil {
 		t.Fatalf("wireBody 不是合法 JSON: %v", err)
@@ -269,6 +273,9 @@ func TestBuildRequest_TimePositions(t *testing.T) {
 		{"map int 键", map[int]time.Time{7: ts}, `{"7":` + formatted + `}`},
 		{"map uint 键", map[uint]time.Time{7: ts}, `{"7":` + formatted + `}`},
 		{"map 接口键", map[any]int{ts: 1}, `{` + formatted + `:1}`},
+		{"map 指针时间键", map[*time.Time]int{&ts: 1}, `{` + formatted + `:1}`},
+		{"map nil 指针时间键", map[*time.Time]int{nil: 1, &ts: 2}, `{"":1,` + formatted + `:2}`},
+		{"map 接口内指针时间键", map[any]int{&ts: 1}, `{` + formatted + `:1}`},
 		{"嵌套结构体", nestedTimeDTO{fidelityTimeDTO{ts}}, `{"inner":{"at":` + formatted + `}}`},
 		{"未导出匿名值嵌入", embeddedHolder{embeddedBase{Shared: ts, Name: "n", Skipped: "s", hidden: 1}, ts},
 			`{"shared":` + formatted + `,"name":"n","extra":` + formatted + `}`},
@@ -285,6 +292,11 @@ func TestBuildRequest_TimePositions(t *testing.T) {
 			P *escapePtrJSON `json:"p"`
 		}{&escapePtrJSON{ts}}, `{"p":"ptr"}`},
 		{"非 time.Time 命名类型不改写", namedTime(ts), `{}`},
+		{"nil 未导出匿名指针嵌入", ptrEmbeddedHolder{nil, "n"}, `{"name":"n"}`},
+		{"map TextMarshaler 键", map[textKey]int{textKey("k"): 1}, `{"k":1}`},
+		{"map 指针 TextMarshaler 键", map[*textKey]int{tkPtr("k"): 1}, `{"k":1}`},
+		{"map nil 指针 TextMarshaler 键", map[*textKey]int{nil: 1}, `{"":1}`},
+		{"map 非字符串 TextMarshaler 键", map[textInt]int{1: 1}, `{"t":1}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,6 +357,32 @@ func TestBuildRequest_TimeErrors(t *testing.T) {
 			t.Errorf("Message 应指明重复的键: %q", we.Message)
 		}
 	})
+	t.Run("被内嵌冲突省略的字段仍然校验", func(t *testing.T) {
+		body := reflect.New(conflictingTags).Elem()
+		body.Field(0).Set(reflect.ValueOf(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)))
+		body.Field(1).SetInt(1)
+		we := assertEncodingRejected(t, body.Interface())
+		if !strings.Contains(we.Message, "年份") {
+			t.Errorf("Message 应指明年份: %q", we.Message)
+		}
+	})
+
+	t.Run("未导出匿名值嵌入内的越界时间", func(t *testing.T) {
+		we := assertEncodingRejected(t, embeddedHolder{embeddedBase{Shared: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), Name: "n"}, ts2026121517(cst)})
+		if !strings.Contains(we.Message, ".Shared") {
+			t.Errorf("Message 应指明位置: %q", we.Message)
+		}
+	})
+
+	t.Run("导出指针字段内的未导出匿名指针嵌入", func(t *testing.T) {
+		we := assertEncodingRejected(t, struct {
+			P *ptrEmbeddedHolder `json:"p"`
+		}{&ptrEmbeddedHolder{&ptrEmbeddedBase{When: ts2026121517(cst)}, "n"}})
+		if !strings.Contains(we.Message, "匿名指针") {
+			t.Errorf("Message 应指明原因: %q", we.Message)
+		}
+	})
+
 	t.Run("未导出匿名指针嵌入", func(t *testing.T) {
 		we := assertEncodingRejected(t, ptrEmbeddedHolder{&ptrEmbeddedBase{When: ts2026121517(cst)}, "n"})
 		if !strings.Contains(we.Message, ".ptrEmbeddedBase") || !strings.Contains(we.Message, "匿名指针") {
@@ -356,6 +394,12 @@ func TestBuildRequest_TimeErrors(t *testing.T) {
 func ts2026121517(cst *time.Location) time.Time {
 	return time.Date(2026, 12, 15, 17, 0, 0, 0, cst)
 }
+
+// conflictingTags 的两个字段同名，encoding/json 把两者都省略。
+var conflictingTags = reflect.StructOf([]reflect.StructField{
+	{Name: "A", Type: bodyTimeType, Tag: `json:"x"`},
+	{Name: "B", Type: reflect.TypeOf(0), Tag: `json:"x"`},
+})
 
 type nestedPtrInner struct {
 	*ptrEmbeddedBase
@@ -370,7 +414,7 @@ func TestBuildRequest_NestedUnexportedAnonPointerError(t *testing.T) {
 	cst := time.FixedZone("CST", 8*3600)
 	body := nestedPtrOuter{nestedPtrInner{&ptrEmbeddedBase{When: ts2026121517(cst)}}, ts2026121517(cst)}
 	we := assertEncodingRejected(t, body)
-	if !strings.Contains(we.Message, ".nestedPtrInner") || !strings.Contains(we.Message, "匿名指针") {
+	if !strings.Contains(we.Message, ".ptrEmbeddedBase") || !strings.Contains(we.Message, "匿名指针") {
 		t.Errorf("Message 应指明位置与原因: %q", we.Message)
 	}
 }
@@ -392,12 +436,20 @@ func TestBuildRequest_CycleAndDepthErrors(t *testing.T) {
 			t.Errorf("Message 应指明循环引用: %q", we.Message)
 		}
 	})
-	t.Run("嵌套过深", func(t *testing.T) {
-		var v any = 0
-		for i := 0; i < 600; i++ {
-			v = []any{v}
+	t.Run("结构体嵌套过深", func(t *testing.T) {
+		we := assertEncodingRejected(t, wrapNested(fidelityTimeDTO{ts2026121517(time.FixedZone("CST", 8*3600))}, bodyMaxDepth))
+		if !strings.Contains(we.Message, "嵌套超过") {
+			t.Errorf("Message 应指明嵌套过深: %q", we.Message)
 		}
-		we := assertEncodingRejected(t, v)
+	})
+	t.Run("map 嵌套过深", func(t *testing.T) {
+		we := assertEncodingRejected(t, wrapNested(map[string]int{"k": 1}, bodyMaxDepth))
+		if !strings.Contains(we.Message, "嵌套超过") {
+			t.Errorf("Message 应指明嵌套过深: %q", we.Message)
+		}
+	})
+	t.Run("嵌套过深", func(t *testing.T) {
+		we := assertEncodingRejected(t, nestedAny(bodyMaxDepth+1))
 		if !strings.Contains(we.Message, "嵌套超过") {
 			t.Errorf("Message 应指明嵌套过深: %q", we.Message)
 		}
@@ -475,6 +527,9 @@ func TestBodyExpandDecimal(t *testing.T) {
 		{in: "1e5000", wantErr: true},
 		{in: "1e1000000", wantErr: true},
 		{in: "1e-5000", wantErr: true},
+		{in: "1e4095", want: "1" + strings.Repeat("0", 4095), changed: true},
+		{in: "-1e4095", wantErr: true},
+		{in: "0e1000000", want: "0", changed: true},
 		{in: "NaN", want: "NaN"},
 		{in: "1e", want: "1e"},
 		{in: "01", want: "01"},
@@ -538,8 +593,14 @@ func TestSentinelScannerEdges(t *testing.T) {
 	if tok, ok := sentinelTokenAt([]byte(`\\"9000-x"`), 1); ok || tok != "" {
 		t.Errorf("转义引号后 token = (%q, %v), want empty", tok, ok)
 	}
-	if _, hit := findSentinelToken([]byte(`"9000-`), formats); hit {
-		t.Error("未闭合哨兵不应命中")
+	if tok, ok := sentinelTokenAt([]byte(`"9000-x"`), 0); !ok || tok != `"9000-x"` {
+		t.Errorf("完整 token = (%q, %v), want (\"9000-x\", true)", tok, ok)
+	}
+	if got := findSentinelToken([]byte(`"9000-`), formats); got != "" {
+		t.Errorf("未闭合哨兵不应命中: %q", got)
+	}
+	if got := findSentinelToken([]byte(`"9000-z"`), formats); got != "" {
+		t.Errorf("未收录的哨兵不应命中: %q", got)
 	}
 	if got := string(replaceSentinelTokens([]byte(`"9000-`), formats)); got != `"9000-` {
 		t.Errorf("replaceSentinelTokens = %q, want unchanged", got)
@@ -558,6 +619,16 @@ func TestBuildRequest_NumberErrorsAndPlacement(t *testing.T) {
 		want := `{"1E+21":1}`
 		if got != want {
 			t.Errorf("wireBody = %s, want %s", got, want)
+		}
+	})
+	t.Run("指针与二级指针 json.Number 同样去指数", func(t *testing.T) {
+		n := json.Number("1E+21")
+		np := &n
+		if got := string(buildBodyWire(t, struct{ N *json.Number }{&n})); got != `{"N":1000000000000000000000}` {
+			t.Errorf("wireBody = %s, want 指针指向的数字去指数", got)
+		}
+		if got := string(buildBodyWire(t, &np)); got != `1000000000000000000000` {
+			t.Errorf("wireBody = %s, want 二级指针指向的数字去指数", got)
 		}
 	})
 	t.Run("map 值与 slice 中的 json.Number", func(t *testing.T) {
@@ -709,5 +780,251 @@ func TestBuildRequest_L2TimeBodyEncrypted(t *testing.T) {
 	want := []byte(`{"at":"2026-12-15 17:00:00.123"}`)
 	if !bytes.Equal(got, want) {
 		t.Errorf("L2 明文 = %q, want %q", got, want)
+	}
+}
+
+func nestedAny(depth int) any {
+	var v any = 0
+	for i := 0; i < depth; i++ {
+		v = []any{v}
+	}
+	return v
+}
+
+func TestBuildRequest_ExactMaxDepthPasses(t *testing.T) {
+	body := nestedAny(bodyMaxDepth)
+	want, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if got := string(buildBodyWire(t, body)); got != string(want) {
+		t.Errorf("wireBody 与 json.Marshal 不一致: 长度 %d vs %d", len(got), len(want))
+	}
+}
+
+// TestBuildRequest_TimeMapKeyOrder 断言时间键 map 的线上键序由契约文本决定，不随 map 遍历序漂移。
+func TestBuildRequest_TimeMapKeyOrder(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	base := time.Date(2026, 12, 15, 17, 0, 0, 0, cst)
+	body := map[time.Time]int{
+		base.Add(2 * time.Second):             1,
+		base:                                  2,
+		base.Add(time.Second):                 3,
+		base.Add(123000000 * time.Nanosecond): 4,
+	}
+	const want = `{"2026-12-15 17:00:00":2,"2026-12-15 17:00:00.123":4,"2026-12-15 17:00:01":3,"2026-12-15 17:00:02":1}`
+	for i := 0; i < 16; i++ {
+		if got := string(buildBodyWire(t, body)); got != want {
+			t.Fatalf("第 %d 次 wireBody = %s, want %s", i, got, want)
+		}
+	}
+}
+
+type textKey string
+
+func (k textKey) MarshalText() ([]byte, error) { return []byte(k), nil }
+
+func tkPtr(s string) *textKey {
+	k := textKey(s)
+	return &k
+}
+
+type textInt int
+
+func (textInt) MarshalText() ([]byte, error) { return []byte("t"), nil }
+
+type errKey int
+
+func (errKey) MarshalText() ([]byte, error) { return nil, errors.New("bad key") }
+
+func TestBuildRequest_MapKeyNameCollision(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	ts := time.Date(2026, 12, 15, 17, 0, 0, 123000000, cst)
+	t.Run("时间键与 TextMarshaler 键同名拒绝", func(t *testing.T) {
+		we := assertEncodingRejected(t, map[any]int{ts: 1, textKey("2026-12-15 17:00:00.123"): 2})
+		if !strings.Contains(we.Message, "重复") {
+			t.Errorf("Message 应指明重复的键: %q", we.Message)
+		}
+	})
+	t.Run("TextMarshaler 键报错传到配置错误", func(t *testing.T) {
+		we := assertEncodingRejected(t, map[errKey]int{1: 1})
+		if !strings.Contains(we.Message, "bad key") {
+			t.Errorf("Message 应带键编码错误: %q", we.Message)
+		}
+	})
+	t.Run("非时间键同名沿用 encoding/json 行为", func(t *testing.T) {
+		body := map[any]int{"a": 1, diffNamed("a"): 2}
+		want, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		got := string(buildBodyWire(t, body))
+		if len(got) != len(want) || strings.Count(got, `"a":1`) != 1 || strings.Count(got, `"a":2`) != 1 {
+			t.Errorf("wireBody = %s, want 与 json.Marshal 同为重复键 %s", got, want)
+		}
+	})
+}
+
+// TestBuildRequest_UnaddressableMarshaler 断言指针接收者的编码方法只在可寻址的值上生效；
+// 方法未生效时 encoding/json 逐字段编码，其中的时间按契约形态输出。
+func TestBuildRequest_UnaddressableMarshaler(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	ts := time.Date(2026, 12, 15, 17, 0, 0, 123000000, cst)
+	const formatted = `"2026-12-15 17:00:00.123"`
+	cases := []struct {
+		name string
+		body any
+		want string
+	}{
+		{"顶层值：逐字段编码", escapePtrJSON{ts}, `{"T":` + formatted + `}`},
+		{"map 值：逐字段编码", struct {
+			M map[string]escapePtrJSON `json:"m"`
+		}{map[string]escapePtrJSON{"a": {ts}}}, `{"m":{"a":{"T":` + formatted + `}}}`},
+		{"接口内：逐字段编码", struct {
+			Any any `json:"any"`
+		}{escapePtrJSON{ts}}, `{"any":{"T":` + formatted + `}}`},
+		{"slice 元素：调用方法", []escapePtrJSON{{ts}}, `["ptr"]`},
+		{"数组元素：逐字段编码", [1]escapePtrJSON{{ts}}, `[{"T":` + formatted + `}]`},
+		{"值类型字段：逐字段编码", struct {
+			P escapePtrJSON `json:"p"`
+		}{escapePtrJSON{ts}}, `{"p":{"T":` + formatted + `}}`},
+		{"指针结构体的数组元素：调用方法", &struct {
+			A [1]escapePtrJSON `json:"a"`
+		}{[1]escapePtrJSON{{ts}}}, `{"a":["ptr"]}`},
+		{"指针结构体的值类型字段：调用方法", &struct {
+			P escapePtrJSON `json:"p"`
+		}{escapePtrJSON{ts}}, `{"p":"ptr"}`},
+		{"顶层指针：调用方法", &escapePtrJSON{ts}, `"ptr"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(buildBodyWire(t, tc.body)); got != tc.want {
+				t.Errorf("wireBody = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+type zeroableWindow struct {
+	Start time.Time `json:"start"`
+	Open  bool      `json:"open"`
+}
+
+func (w zeroableWindow) IsZero() bool { return w.Start.IsZero() && !w.Open }
+
+type zeroableWindowPtr struct {
+	Start time.Time `json:"start"`
+}
+
+func (w *zeroableWindowPtr) IsZero() bool { return w == nil || w.Start.IsZero() }
+
+type isZeroable interface {
+	IsZero() bool
+}
+
+// TestBuildRequest_OmitZeroFields 断言 omitzero 零值字段按 encoding/json 的四种判定省略，
+// 不被占位时刻替换。
+func TestBuildRequest_OmitZeroFields(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	ts := time.Date(2026, 12, 15, 17, 0, 0, 123000000, cst)
+	const formatted = `"2026-12-15 17:00:00.123"`
+	cases := []struct {
+		name string
+		body any
+		want string
+	}{
+		{"零时间省略", struct {
+			At time.Time `json:"at,omitzero"`
+		}{}, `{}`},
+		{"非零时间改写", struct {
+			At time.Time `json:"at,omitzero"`
+		}{ts}, `{"at":` + formatted + `}`},
+		{"nil 指针省略", struct {
+			At *time.Time `json:"at,omitzero"`
+		}{}, `{}`},
+		{"非零指针改写", struct {
+			At *time.Time `json:"at,omitzero"`
+		}{&ts}, `{"at":` + formatted + `}`},
+		{"omitzerox 不是 omitzero", struct {
+			At time.Time `json:"at,omitzerox"`
+		}{}, `{"at":"0001-01-01 08:00:00"}`},
+		{"值接收 IsZero：零值省略", struct {
+			W zeroableWindow `json:"w,omitzero"`
+		}{}, `{}`},
+		{"值接收 IsZero：非零改写", struct {
+			W zeroableWindow `json:"w,omitzero"`
+		}{zeroableWindow{Start: ts, Open: true}}, `{"w":{"start":` + formatted + `,"open":true}}`},
+		{"指针接收 IsZero：nil 省略", struct {
+			W *zeroableWindowPtr `json:"w,omitzero"`
+		}{}, `{}`},
+		{"指针接收 IsZero：非零改写", struct {
+			W *zeroableWindowPtr `json:"w,omitzero"`
+		}{&zeroableWindowPtr{Start: ts}}, `{"w":{"start":` + formatted + `}}`},
+		{"any 字段不按动态值判零", struct {
+			W any `json:"w,omitzero"`
+		}{zeroableWindow{}}, `{"w":{"start":"0001-01-01 08:00:00","open":false}}`},
+		{"any 字段持 nil 指针不省略", struct {
+			W any `json:"w,omitzero"`
+		}{(*zeroableWindowPtr)(nil)}, `{"w":null}`},
+		{"声明 IsZero 的接口：零值省略", struct {
+			W isZeroable `json:"w,omitzero"`
+		}{zeroableWindow{}}, `{}`},
+		{"声明 IsZero 的接口：nil 指针省略", struct {
+			W isZeroable `json:"w,omitzero"`
+		}{(*zeroableWindowPtr)(nil)}, `{}`},
+		{"声明 IsZero 的接口：非零改写", struct {
+			W isZeroable `json:"w,omitzero"`
+		}{zeroableWindow{Start: ts, Open: true}}, `{"w":{"start":` + formatted + `,"open":true}}`},
+		{"反射零值：零结构体省略", struct {
+			W fidelityTimeDTO `json:"w,omitzero"`
+		}{}, `{}`},
+		{"指针接收 IsZero 的值字段：零值省略", struct {
+			W zeroableWindowPtr `json:"w,omitzero"`
+		}{}, `{}`},
+		{"指针接收 IsZero 的值字段：非零改写", struct {
+			W zeroableWindowPtr `json:"w,omitzero"`
+		}{zeroableWindowPtr{Start: ts}}, `{"w":{"start":` + formatted + `}}`},
+		{"反射零值：零 map 与零 slice 省略", struct {
+			M map[string]time.Time `json:"m,omitzero"`
+			S []time.Time          `json:"s,omitzero"`
+		}{}, `{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(buildBodyWire(t, tc.body)); got != tc.want {
+				t.Errorf("wireBody = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func wrapNested(v any, depth int) any {
+	for i := 0; i < depth; i++ {
+		v = []any{v}
+	}
+	return v
+}
+
+type ptrInner struct {
+	At time.Time `json:"at"`
+}
+
+// TestBuildRequest_PointerFieldCopyOnWrite 断言经指针字段改写时间时复制被指向的值，调用方数据保持原样。
+func TestBuildRequest_PointerFieldCopyOnWrite(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	ts := time.Date(2026, 12, 15, 17, 0, 0, 123000000, cst)
+	inner := &ptrInner{At: ts}
+	body := struct {
+		Inner *ptrInner `json:"inner"`
+	}{inner}
+	if got := string(buildBodyWire(t, body)); got != `{"inner":{"at":"2026-12-15 17:00:00.123"}}` {
+		t.Errorf("wireBody = %s, want 契约时间", got)
+	}
+	orig, err := json.Marshal(inner)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if string(orig) != `{"at":"2026-12-15T17:00:00.123+08:00"}` || !inner.At.Equal(ts) {
+		t.Errorf("调用方数据被改写: %s", orig)
 	}
 }

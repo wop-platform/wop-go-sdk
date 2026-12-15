@@ -150,8 +150,9 @@ DTO 编码保真（附录 O6）：
 - 十进制：`json.Number` 保留原 digits 且不带指数（`1.10` 输出 `1.10`，`1E+21` 输出
   `1000000000000000000000`，展开超 4096 字符报配置类错误）；`float32`/`float64` 保持标准库
   最短往返表示。
-- 逃生口：实现 `json.Marshaler` 或 `encoding.TextMarshaler` 的类型（值或指针接收者）不改写，
-  由自身方法接管。
+- 逃生口：实现 `json.Marshaler` 或 `encoding.TextMarshaler` 的类型不改写，由自身方法接管；
+  指针接收者方法按 Go 1.27 `encoding/json` 规则仅在可寻址值上生效，未生效时逐字段编码并
+  改写其中的时间。`omitzero` 零值字段保持省略。
 - 错误：`NaN`/`±Inf`、chan、func、循环引用、嵌套超过 1000 层、格式化后重复的时间 map 键、
   未导出匿名指针嵌入等在签名与任何网络 IO 之前返回配置类 `wop.Error`（`Code == wop.CodeConfiguration`）。
 

@@ -159,8 +159,10 @@ DTO encoding fidelity (Appendix O6):
 - Decimal: `json.Number` keeps its original digits with no exponent (`1.10` stays `1.10`,
   `1E+21` becomes `1000000000000000000000`; expansion over 4096 chars is a configuration
   error); `float32`/`float64` keep the standard library's shortest round-trip form.
-- Escape hatch: types implementing `json.Marshaler` or `encoding.TextMarshaler` (value or
-  pointer receiver) are not rewritten and keep their own encoding method.
+- Escape hatch: types implementing `json.Marshaler` or `encoding.TextMarshaler` are not
+  rewritten and keep their own encoding method; pointer-receiver methods apply only to
+  addressable values under Go 1.27 `encoding/json` rules, otherwise the value is encoded
+  field-wise with its times rewritten. `omitzero` zero fields stay omitted.
 - Errors: `NaN`/`±Inf`, chan, func, cyclic values, nesting deeper than 1000, time map keys that
   collide after formatting, and unexported anonymous pointer embeds return a configuration
   `wop.Error` (`Code == wop.CodeConfiguration`) before signing and any network IO.
