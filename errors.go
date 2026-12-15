@@ -59,7 +59,13 @@ const (
 type Error struct {
 	Code    ErrorCode
 	Message string
+	// Cause 底层原因（可 nil）。传输类错误借此保留 *url.Error → syscall.Errno
+	// 链路，供 Failover 判定 pre-send 可重试性（§7.3/K4）；对外文案不受影响。
+	Cause error
 }
+
+// Unwrap 支持 errors.Is / errors.As 沿链判定（Failover 分类依赖）。
+func (e *Error) Unwrap() error { return e.Cause }
 
 // Error 实现 error 接口。
 func (e *Error) Error() string {
@@ -69,6 +75,12 @@ func (e *Error) Error() string {
 // newError 构造明确类错误（配置/协议/解析等，message 可含细节）。
 func newError(code ErrorCode, format string, args ...any) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// newErrorCause 构造携带底层原因的明确类错误（传输层专用：
+// 保留 cause 链供 Failover 判定，Message 仍为对外文案）。
+func newErrorCause(code ErrorCode, cause error, format string, args ...any) *Error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...), Cause: cause}
 }
 
 // fuzzyError 构造模糊类错误（验签/解密，I7：文案钉死，细节不外泄）。
