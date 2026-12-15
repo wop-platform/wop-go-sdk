@@ -123,8 +123,33 @@ draft, _ := client.BuildRequest("POST", "/gateway/open.api", body, wop.Level0)
 //   DEK payload alg$key$iv wrapped with the platform public key
 //   (RSA-OAEP dual SHA-256 + empty label / SM2) → x-wop-encrypt: L2;dek=...
 //   content-digest covers the ciphertext carrier (digest object = raw wire bytes)
+//   L2 requires a non-empty body; a none body (nil/empty string/empty bytes/typed nil)
+//   fails at build time with a configuration wop.Error (visible change from older versions)
 draft, _ = client.BuildRequest("POST", "/gateway/secure.api", body, wop.Level2)
 ```
+
+Request bodies accept three input kinds (`BuildRequest` / `Do` / `Execute` share the rule):
+
+```go
+type OrderQuery struct {
+	WaybillNo string `json:"waybillNo"`
+}
+
+// DTO: encoded to UTF-8 JSON by encoding/json; digest and L2 encryption cover the encoded bytes
+client.Do("POST", "/gateway/logistics.order.query", OrderQuery{WaybillNo: "W202607200001"}, wop.Level2)
+// string: sent as raw UTF-8, never wrapped in JSON quotes
+client.Do("POST", "/gateway/x", `{"waybillNo":"W1"}`, wop.Level0)
+// []byte: sent as-is; wire bytes for existing callers do not change
+client.Do("POST", "/gateway/x", []byte(`{"waybillNo":"W1"}`), wop.Level0)
+// nil / empty string / empty []byte: no body, x-wop-content-digest absent (D2)
+client.Do("POST", "/gateway/x", nil, wop.Level0)
+```
+
+Named string and []byte types (`type MyStr string`, `type Raw []byte`) follow the same raw
+path as `string` and `[]byte`; typed nil pointers, nil maps and nil slices count as no body.
+Encoding failures (chan, func, cyclic values) return a configuration `wop.Error` before
+signing and any network IO. Cross-language JSON bytes are not promised to match: field
+order, float formatting and Unicode escaping depend on each language's encoder.
 
 Test hooks: with `WithTimestamp` / `WithNonce` / `WithRandom` injecting a deterministic
 random source, `BuildRequest` is byte-for-byte reproducible (idempotent replay assertions).

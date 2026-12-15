@@ -3,7 +3,9 @@ package wop
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -174,14 +176,19 @@ func WithSubMchID(id string) RequestOption {
 	return func(o *RequestOptions) { o.SubMchID = id }
 }
 
-// BuildRequest 构造已签名（L2 时已加密）的请求草稿（spec §2 buildRequest）。
-// 纯计算、零网络 IO；除 CSPRNG 值外同输入同输出。
-func (c *Client) BuildRequest(method, path string, body []byte, level Level, opts ...RequestOption) (RequestDraft, error) {
+// BuildRequest 构造已签名（L2 时已加密）的请求草稿（spec §2 buildRequest），纯计算、零网络 IO。
+// body 三态：nil/空字节/空串 = 无 body；[]byte 与 string 按 UTF-8 原文发送（不包 JSON 引号）；
+// 其余对象经 encoding/json 编码为 UTF-8 JSON，编码失败返回配置类错误。
+func (c *Client) BuildRequest(method, path string, body any, level Level, opts ...RequestOption) (RequestDraft, error) {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if method == "" {
 		return RequestDraft{}, newError(CodeConfiguration, "HTTP method 为空")
 	}
 	if err := validateAPIPath(path); err != nil {
+		return RequestDraft{}, err
+	}
+	rawBody, err := normalizeBody(body)
+	if err != nil {
 		return RequestDraft{}, err
 	}
 
@@ -229,9 +236,12 @@ func (c *Client) BuildRequest(method, path string, body []byte, level Level, opt
 	var wireBody []byte
 	switch level {
 	case Level0:
-		wireBody = body
+		wireBody = rawBody
 	case Level2:
-		wire, encryptHeader, err := c.sealEnvelope(body, random)
+		if len(rawBody) == 0 {
+			return RequestDraft{}, newError(CodeConfiguration, "L2 加密需要非空 body")
+		}
+		wire, encryptHeader, err := c.sealEnvelope(rawBody, random)
 		if err != nil {
 			return RequestDraft{}, err
 		}
@@ -317,17 +327,17 @@ func sortStrings(s []string) {
 // Do 一站式调用：BuildRequest → Transport.Send → VerifyResponse（F6）。
 // 构建或发送失败返回错误；响应校验失败时 err 携带 wop.Error（Code 可编程处理），
 // VerifyResult 同时返回完整判定。非 2xx 响应抛 GatewayResponseError（§7.5）。
-func (c *Client) Do(method, path string, body []byte, level Level, opts ...RequestOption) (VerifyResult, TransportResponse, error) {
+func (c *Client) Do(method, path string, body any, level Level, opts ...RequestOption) (VerifyResult, TransportResponse, error) {
 	return c.execute(method, path, body, level, opts...)
 }
 
 // Execute 一站式调用（spec execute 语义）：签名 → 发送 → 非 2xx 拦截 → 验签解密。
-func (c *Client) Execute(method, path string, body []byte, level Level, opts ...RequestOption) (VerifyResult, error) {
+func (c *Client) Execute(method, path string, body any, level Level, opts ...RequestOption) (VerifyResult, error) {
 	res, _, err := c.execute(method, path, body, level, opts...)
 	return res, err
 }
 
-func (c *Client) execute(method, path string, body []byte, level Level, opts ...RequestOption) (VerifyResult, TransportResponse, error) {
+func (c *Client) execute(method, path string, body any, level Level, opts ...RequestOption) (VerifyResult, TransportResponse, error) {
 	draft, err := c.BuildRequest(method, path, body, level, opts...)
 	if err != nil {
 		return VerifyResult{}, TransportResponse{}, err
@@ -344,4 +354,36 @@ func (c *Client) execute(method, path string, body []byte, level Level, opts ...
 		return res, resp, &Error{Code: res.Code, Message: res.Reason}
 	}
 	return res, resp, nil
+}
+
+// normalizeBody 归一请求 body；nil 一律视为无 body。
+func normalizeBody(body any) ([]byte, error) {
+	switch b := body.(type) {
+	case nil:
+		return nil, nil
+	case []byte:
+		return b, nil
+	case string:
+		return []byte(b), nil
+	}
+	rv := reflect.ValueOf(body)
+	switch rv.Kind() {
+	case reflect.String:
+		return []byte(rv.String()), nil
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return rv.Bytes(), nil
+		}
+	}
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func, reflect.Chan:
+		if rv.IsNil() {
+			return nil, nil
+		}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：%v", err)
+	}
+	return raw, nil
 }

@@ -116,8 +116,32 @@ draft, _ := client.BuildRequest("POST", "/gateway/open.api", body, wop.Level0)
 //   CSPRNG CEK(32B AES / 16B SM4) + IV(12B) → GCM 加密 → {"encrypted":"<b64url>"} 信封
 //   DEK 载荷 alg$key$iv 经平台公钥包装（RSA-OAEP 双 SHA-256+空 label / SM2）→ x-wop-encrypt: L2;dek=...
 //   content-digest 覆盖密文载体（摘要对象 = 线上原始字节）
+//   L2 需要非空 body：body 归一为 none（nil/空串/空字节/typed nil）时构造即拒，
+//   返回配置类 wop.Error（相对旧版是可见行为变更）
 draft, _ = client.BuildRequest("POST", "/gateway/secure.api", body, wop.Level2)
 ```
+
+请求 body 接受三类输入（`BuildRequest` / `Do` / `Execute` 同一口径）：
+
+```go
+type OrderQuery struct {
+	WaybillNo string `json:"waybillNo"`
+}
+
+// DTO：本地经 encoding/json 编码为 UTF-8 JSON，digest 与 L2 加密覆盖编码后的字节
+client.Do("POST", "/gateway/logistics.order.query", OrderQuery{WaybillNo: "W202607200001"}, wop.Level2)
+// string：UTF-8 原文发送，不包 JSON 引号
+client.Do("POST", "/gateway/x", `{"waybillNo":"W1"}`, wop.Level0)
+// []byte：原样发送（既有调用方线上字节不变）
+client.Do("POST", "/gateway/x", []byte(`{"waybillNo":"W1"}`), wop.Level0)
+// nil / 空串 / 空 []byte：无 body，x-wop-content-digest 缺席（D2）
+client.Do("POST", "/gateway/x", nil, wop.Level0)
+```
+
+命名 string/[]byte 类型（如 `type MyStr string`、`type Raw []byte`）与 `string`/`[]byte`
+同样按原文发送；typed nil 指针、nil map、nil slice 同样按无 body 处理。
+编码失败（chan、func、循环引用等）在签名与任何网络 IO 之前返回配置类 `wop.Error`。
+不承诺跨语言 JSON 字节一致：字段顺序、浮点格式与 Unicode 转义由各语言编码器决定。
 
 可测试性钩子：`WithTimestamp` / `WithNonce` / `WithRandom` 注入确定性随机源后
 `BuildRequest` 同输入字节级一致（幂等重放断言）；生产环境请勿固定随机源——
