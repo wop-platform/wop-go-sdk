@@ -291,6 +291,7 @@ func TestBuildRequest_TimePositions(t *testing.T) {
 		{"指针 Marshaler 逃生口", struct {
 			P *escapePtrJSON `json:"p"`
 		}{&escapePtrJSON{ts}}, `{"p":"ptr"}`},
+		{"最小年份放行", time.Date(1, 1, 1, 0, 0, 0, 0, cst), `"0001-01-01 00:00:00"`},
 		{"非 time.Time 命名类型不改写", namedTime(ts), `{}`},
 		{"nil 未导出匿名指针嵌入", ptrEmbeddedHolder{nil, "n"}, `{"name":"n"}`},
 		{"map TextMarshaler 键", map[textKey]int{textKey("k"): 1}, `{"k":1}`},
@@ -321,6 +322,18 @@ func TestBuildRequest_TimeErrors(t *testing.T) {
 	cst := time.FixedZone("CST", 8*3600)
 	t.Run("年份超出 yyyy", func(t *testing.T) {
 		we := assertEncodingRejected(t, fidelityTimeDTO{time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)})
+		if !strings.Contains(we.Message, "年份") || !strings.Contains(we.Message, ".At") {
+			t.Errorf("Message 应指明年份与位置: %q", we.Message)
+		}
+	})
+	t.Run("年份 0 顶层拒绝", func(t *testing.T) {
+		we := assertEncodingRejected(t, time.Date(0, 12, 15, 17, 0, 0, 0, cst))
+		if !strings.Contains(we.Message, "年份") || !strings.Contains(we.Message, "位置 根") {
+			t.Errorf("Message 应指明年份与根位置: %q", we.Message)
+		}
+	})
+	t.Run("年份 0 嵌套拒绝", func(t *testing.T) {
+		we := assertEncodingRejected(t, fidelityTimeDTO{time.Date(0, 12, 15, 17, 0, 0, 0, cst)})
 		if !strings.Contains(we.Message, "年份") || !strings.Contains(we.Message, ".At") {
 			t.Errorf("Message 应指明年份与位置: %q", we.Message)
 		}

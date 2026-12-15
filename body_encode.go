@@ -199,8 +199,8 @@ func (e *bodyEncoder) addSentinel(formatted string) time.Time {
 // bodyFormatTime 按 O6.4 返回 +08:00 墙钟形态。
 func bodyFormatTime(t time.Time) (string, error) {
 	local := t.In(bodyCST)
-	if y := local.Year(); y < 0 || y > 9999 {
-		return "", fmt.Errorf("time.Time 年份 %d 超出 yyyy 可表示范围 [0, 9999]", y)
+	if y := local.Year(); y < 1 || y > 9999 {
+		return "", fmt.Errorf("time.Time 年份 %d 超出 yyyy 可表示范围 [1, 9999]", y)
 	}
 	if local.Nanosecond() == 0 {
 		return local.Format(bodyWallLayout), nil
