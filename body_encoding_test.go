@@ -317,6 +317,8 @@ func TestBuildRequest_TimePositions(t *testing.T) {
 			P *escapePtrJSON `json:"p"`
 		}{&escapePtrJSON{ts}}, `{"p":"ptr"}`},
 		{"最小年份放行", time.Date(1, 1, 1, 0, 0, 0, 0, cst), `"0001-01-01 00:00:00"`},
+		{"年 9000 亚秒时间", fidelityTimeDTO{time.Date(9000, 1, 1, 0, 0, 0, 500000000, cst)}, `{"at":"9000-01-01 00:00:00.500"}`},
+		{"年 9000 亚秒 UTC", fidelityTimeDTO{time.Date(9000, 1, 1, 0, 0, 0, 100000000, time.UTC)}, `{"at":"9000-01-01 08:00:00.100"}`},
 		{"非 time.Time 命名类型不改写", namedTime(ts), `{}`},
 		{"nil 未导出匿名指针嵌入", ptrEmbeddedHolder{nil, "n"}, `{"name":"n"}`},
 		{"map TextMarshaler 键", map[textKey]int{textKey("k"): 1}, `{"k":1}`},
@@ -556,7 +558,12 @@ func TestBodyExpandDecimal(t *testing.T) {
 		{in: "-0.001e3", want: "-1"},
 		{in: "0e5", want: "0"},
 		{in: "-0.0e-3", want: "-0"},
-		{in: "1e0000001", want: "10"},
+		{in: "1e0000001", wantErr: true},
+		{in: "1e+0000001", wantErr: true},
+		{in: "1e-0000001", wantErr: true},
+		{in: "1e000000", want: "1"},
+		{in: "1e+000006", want: "1000000"},
+		{in: "1e-000006", want: "0.000001"},
 		{in: "1E+0", want: "1"},
 		{in: "12345e-3", want: "12.345"},
 		{in: "12345e-9", want: "0.000012345"},
@@ -609,18 +616,18 @@ func (f bodyFlakyMarshaler) MarshalJSON() ([]byte, error) {
 	return []byte(`"ok"`), nil
 }
 
-func TestBuildRequest_NonDeterministicMarshalerError(t *testing.T) {
+func TestBuildRequest_ChangedBodyMarshalsOnce(t *testing.T) {
 	cst := time.FixedZone("CST", 8*3600)
 	calls := 0
 	body := struct {
 		At time.Time          `json:"at"`
 		F  bodyFlakyMarshaler `json:"f"`
 	}{time.Date(2026, 12, 15, 17, 0, 0, 0, cst), bodyFlakyMarshaler{&calls}}
-	client := newBodyTestClient(t, nil)
-	_, err := client.BuildRequest("POST", "/gateway/x", body, Level0, WithNonce("n-flaky"))
-	requireEncodingError(t, err)
-	if calls != 2 {
-		t.Errorf("Marshaler 调用次数 = %d, want 2", calls)
+	if got, want := string(buildBodyWire(t, body)), `{"at":"2026-12-15 17:00:00","f":"ok"}`; got != want {
+		t.Errorf("wireBody = %s, want %s", got, want)
+	}
+	if calls != 1 {
+		t.Errorf("Marshaler 调用次数 = %d, want 1", calls)
 	}
 }
 
@@ -636,6 +643,12 @@ func TestBuildRequest_NumberErrorsAndPlacement(t *testing.T) {
 		want := `{"1E+21":1}`
 		if got != want {
 			t.Errorf("wireBody = %s, want %s", got, want)
+		}
+	})
+	t.Run("前导零指数位数超限", func(t *testing.T) {
+		we := assertEncodingRejected(t, fidelityNumberDTO{json.Number("1e0000001")})
+		if !strings.Contains(we.Message, ".Amount") || !strings.Contains(we.Message, "指数") {
+			t.Errorf("Message 应指明位置与原因: %q", we.Message)
 		}
 	})
 	t.Run("指针与二级指针 json.Number 同样去指数", func(t *testing.T) {
@@ -1180,5 +1193,106 @@ func TestBuildRequest_SliceCopyOnWrite(t *testing.T) {
 	}
 	if string(after) != `["2026-12-15T17:00:00.123+08:00"]` {
 		t.Errorf("调用方 slice 被改写: %s", after)
+	}
+}
+
+type hiddenMeta struct {
+	At     time.Time
+	Amount json.Number
+}
+
+type hiddenMetaSelf struct {
+	S *hiddenMetaSelf
+}
+
+type hiddenMetaDeep struct {
+	V any
+}
+
+// TestBuildRequest_UnexportedNonAnonFieldsSkipped 断言未导出非匿名字段不进入遍历：
+// 不 panic、不对不可见内容报配置类错误，输出与 encoding/json 一致。
+func TestBuildRequest_UnexportedNonAnonFieldsSkipped(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	self := &hiddenMetaSelf{}
+	self.S = self
+	cases := []struct {
+		name string
+		body any
+	}{
+		{"时间字段", struct{ m hiddenMeta }{hiddenMeta{At: time.Date(2026, 12, 15, 17, 0, 0, 123000000, cst)}}},
+		{"年份 0", struct{ m hiddenMeta }{hiddenMeta{At: time.Date(0, 12, 15, 17, 0, 0, 0, cst)}}},
+		{"超长指数 json.Number", struct{ m hiddenMeta }{hiddenMeta{Amount: json.Number("1e1000000")}}},
+		{"环", struct{ m *hiddenMetaSelf }{self}},
+		{"深嵌套", struct{ m hiddenMetaDeep }{hiddenMetaDeep{V: nestedAny(1001)}}},
+		{"带导出字段的 DTO", struct {
+			m    hiddenMeta
+			Name string `json:"name"`
+		}{hiddenMeta{At: time.Date(0, 1, 1, 0, 0, 0, 0, cst)}, "n"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := json.Marshal(tc.body)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			if got := string(buildBodyWire(t, tc.body)); got != string(want) {
+				t.Errorf("wireBody = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// TestBuildRequest_EmptySubSliceIsNotCycle 断言空切片别名不参与环判定，长度非零的子切片仍判环。
+func TestBuildRequest_EmptySubSliceIsNotCycle(t *testing.T) {
+	s := make([]any, 1)
+	s[0] = s[:0]
+	if got, want := string(buildBodyWire(t, s)), `[[]]`; got != want {
+		t.Errorf("wireBody = %s, want %s", got, want)
+	}
+	s3 := make([]any, 2)
+	s3[0] = s3[:0]
+	s3[1] = 2
+	if got, want := string(buildBodyWire(t, s3)), `[[],2]`; got != want {
+		t.Errorf("wireBody = %s, want %s", got, want)
+	}
+	ts := time.Date(2026, 12, 15, 17, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	s4 := make([]any, 2)
+	s4[0] = s4[:0]
+	s4[1] = ts
+	if got, want := string(buildBodyWire(t, s4)), `[[],"2026-12-15 17:00:00"]`; got != want {
+		t.Errorf("wireBody = %s, want %s", got, want)
+	}
+	t.Run("长度非零的子切片仍判环", func(t *testing.T) {
+		s2 := make([]any, 2)
+		s2[0] = s2[:1]
+		we := assertEncodingRejected(t, s2)
+		if !strings.Contains(we.Message, "循环引用") {
+			t.Errorf("Message 应指明循环引用: %q", we.Message)
+		}
+	})
+}
+
+func TestBodyTokenAt(t *testing.T) {
+	cases := []struct {
+		name  string
+		raw   string
+		start int
+		want  string
+		ok    bool
+	}{
+		{"标记在开头", "9000-01-01T00:00:00.1", 0, "", false},
+		{"前引号缺失", `x9000-01-01T00:00:00.1"`, 1, "", false},
+		{"缺少后引号", `"9000-01-01T00:00:00.1`, 1, "", false},
+		{"前引号被转义", `\"9000-01-01T00:00:00.1"`, 2, "", false},
+		{"前引号前偶数反斜杠", `\\"9000-01-01T00:00:00.1"`, 3, `"9000-01-01T00:00:00.1"`, true},
+		{"完整 token", `"9000-01-01T00:00:00.1"`, 1, `"9000-01-01T00:00:00.1"`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := bodyTokenAt([]byte(tc.raw), tc.start)
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("bodyTokenAt(%q, %d) = (%q, %v), want (%q, %v)", tc.raw, tc.start, got, ok, tc.want, tc.ok)
+			}
+		})
 	}
 }

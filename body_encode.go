@@ -58,8 +58,6 @@ const (
 	bodyMaxDepth = 1000
 	// bodyMaxPlainNumber 是展开后十进制数的最大字符数。
 	bodyMaxPlainNumber = 4096
-	// bodyMaxExponent 是参与展开的指数绝对值上限，超出即拒绝以免构造超长串。
-	bodyMaxExponent = 999999
 	// bodyWallLayout 是 O6.4 无小数时间布局。
 	bodyWallLayout = "2006-01-02 15:04:05"
 	// bodyWallMillis 是 O6.4 毫秒时间布局。
@@ -106,17 +104,14 @@ func encodeBody(body any) ([]byte, error) {
 	if err != nil || !changed {
 		return raw, err
 	}
-	orig, err := marshalBodyJSON(body)
-	if err != nil {
-		return nil, err
-	}
 	if len(enc.formats) == 0 {
 		return raw, nil
 	}
-	if bytes.Contains(orig, bodySentinelMark) {
+	out, conflict := replaceSentinelTokens(raw, enc.formats)
+	if conflict {
 		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：正文字符串与内部时间占位符冲突")
 	}
-	return replaceSentinelTokens(raw, enc.formats), nil
+	return out, nil
 }
 
 // marshalBodyJSON 调用 encoding/json 并把失败归为配置类错误。
@@ -233,9 +228,17 @@ func bodyExpandDecimal(s string) (string, error) {
 		}
 		return "0", nil
 	}
-	exp, err := strconv.Atoi(s[eIdx+1:])
-	if err != nil || exp > bodyMaxExponent || exp < -bodyMaxExponent {
-		return "", fmt.Errorf("json.Number 指数过大：%q", s)
+	expPart := s[eIdx+1:]
+	expDigits := strings.TrimLeft(expPart, "+-")
+	if len(expDigits) > 6 {
+		return "", fmt.Errorf("json.Number 指数超过 6 位数字：%q", s)
+	}
+	exp := 0
+	for i := 0; i < len(expDigits); i++ {
+		exp = exp*10 + int(expDigits[i]-'0')
+	}
+	if expPart[0] == '-' {
+		exp = -exp
 	}
 	leading := len(intPart) + len(fracPart) - len(digits)
 	// pointPos 是小数点相对 digits 起点的位置，不大于 0 时需要补前导零。
@@ -284,7 +287,7 @@ func (e *bodyEncoder) markStruct(v reflect.Value, addr bool) (reflect.Value, boo
 	return out, true, nil
 }
 
-// markFields 收集结构体中需要改写的字段：跳过 json:"-" 与未导出字段，
+// markFields 收集结构体中需要改写的字段：跳过 json:"-" 与未导出非匿名字段，
 // 进入未导出匿名结构体字段提升出的可导出字段。path 是到达 v 的字段下标路径。
 func (e *bodyEncoder) markFields(path []int, v reflect.Value, addr bool, edits *[]bodyEdit) error {
 	t := v.Type()
@@ -297,6 +300,9 @@ func (e *bodyEncoder) markFields(path []int, v reflect.Value, addr bool, edits *
 			if err := e.markField(path, i, sf, v.Field(i), addr, edits); err != nil {
 				return err
 			}
+			continue
+		}
+		if !sf.Anonymous {
 			continue
 		}
 		sub, ok := bodyEmbeddedStruct(v.Field(i))
@@ -437,7 +443,7 @@ func (e *bodyEncoder) markElements(v reflect.Value, elemAddr bool) (reflect.Valu
 		}
 		return out, changed, nil
 	}
-	if v.Kind() == reflect.Slice {
+	if v.Kind() == reflect.Slice && v.Len() > 0 {
 		return e.walk(bodyVisit{v.Type(), v.Pointer()}, enter)
 	}
 	return enter()
@@ -578,18 +584,43 @@ func (e *bodyEncoder) locate(err error) error {
 	return newError(CodeConfiguration, "请求 body JSON 编码失败（位置 %s）：%v", loc, err)
 }
 
-// replaceSentinelTokens 把 raw 中的占位 token 换成契约文本；调用方已确认原文不含占位标记。
-func replaceSentinelTokens(raw []byte, formats map[string]string) []byte {
+// replaceSentinelTokens 把 raw 中的占位 token 换成契约文本；正文里残留占位标记、
+// 标记不是登记过的 token 或同一 token 出现多次，都判占位符冲突。
+func replaceSentinelTokens(raw []byte, formats map[string]string) ([]byte, bool) {
 	out := make([]byte, 0, len(raw))
+	used := make(map[string]bool, len(formats))
 	for {
 		start := bytes.Index(raw, bodySentinelMark)
 		if start < 0 {
-			return append(out, raw...)
+			return append(out, raw...), false
 		}
-		end := start + bytes.IndexByte(raw[start:], '"')
-		lit := formats[string(raw[start-1:end+1])]
+		tok, ok := bodyTokenAt(raw, start)
+		lit, hit := formats[tok]
+		if !ok || !hit || used[tok] {
+			return nil, true
+		}
+		used[tok] = true
 		out = append(out, raw[:start-1]...)
 		out = append(out, lit...)
-		raw = raw[end+1:]
+		raw = raw[start-1+len(tok):]
 	}
+}
+
+// bodyTokenAt 返回以 start 处占位标记开头的带引号 token；前引号缺失或被转义时不是 token。
+func bodyTokenAt(raw []byte, start int) (string, bool) {
+	if start == 0 || raw[start-1] != '"' {
+		return "", false
+	}
+	slashes := 0
+	for i := start - 2; i >= 0 && raw[i] == '\\'; i-- {
+		slashes++
+	}
+	if slashes%2 == 1 {
+		return "", false
+	}
+	end := bytes.IndexByte(raw[start:], '"')
+	if end < 0 {
+		return "", false
+	}
+	return string(raw[start-1 : start+end+1]), true
 }
