@@ -3,9 +3,12 @@ package wop
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
+	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +29,9 @@ type RequestDraft struct {
 	Path     string
 	Headers  map[string]string
 	WireBody []byte
+	// BaseURL 本次投递目标网关（Failover 候选之一）；空 = 用 Transport 构造期 BaseURL。
+	// 签名覆盖的是 Path 而非 host，故同一份草稿可投递到任意候选网关，重试不改变签名语义。
+	BaseURL string
 }
 
 // Config 商户接入配置。密钥材料为字符串（PEM 或 Base64 单行，D12）。
@@ -62,6 +68,11 @@ type Client struct {
 	platformPub    pubKey
 	transport      Transport
 	baseURL        string
+	// candidates Failover 候选集：主网关固定优先 + 备用有序去重（§7.3）。
+	// 指针类型保持 Client 可比较（apidiff 门禁：加切片字段会破坏 comparable）。
+	candidates *failoverPlan
+	// maxRetryCount 跨网关重试上限；0 = 不切换，只打主网关。
+	maxRetryCount int
 }
 
 // NewClient 解析并校验配置（套件原子装配 + 密钥格式/位数校验，错误均明确）。
@@ -91,6 +102,8 @@ func NewClient(cfg Config) (*Client, error) {
 		expiredSeconds: expired,
 		transport:      cfg.Transport,
 		baseURL:        strings.TrimRight(baseURL, "/"),
+		candidates:     newFailoverPlan(baseURL, cfg.BackupServerRoots),
+		maxRetryCount:  cfg.HTTPClient.MaxRetryCount,
 	}
 
 	switch {
@@ -123,6 +136,108 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 	}
 	return c, nil
+}
+
+// failoverPlan 候选集（指针持有，保持 Client 可比较）。
+type failoverPlan struct {
+	roots []string
+}
+
+// newFailoverPlan 构建候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。
+func newFailoverPlan(primary string, backups []string) *failoverPlan {
+	return &failoverPlan{roots: failoverCandidates(primary, backups)}
+}
+
+// failoverCandidates 候选集构建（主网关固定优先 + 备用有序去重）。
+func failoverCandidates(primary string, backups []string) []string {
+	seen := make(map[string]struct{}, len(backups)+1)
+	out := make([]string, 0, len(backups)+1)
+	add := func(root string) {
+		root = strings.TrimRight(strings.TrimSpace(root), "/")
+		if root == "" {
+			return
+		}
+		if _, dup := seen[root]; dup {
+			return
+		}
+		seen[root] = struct{}{}
+		out = append(out, root)
+	}
+	add(primary)
+	for _, b := range backups {
+		add(b)
+	}
+	return out
+}
+
+// sendWithFailover 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
+//
+// 签名覆盖的是 Path 而非 host，故同一份 draft 可投递到任意候选网关，
+// 重试不改变签名语义。读超时（请求体已写出）、HTTP 状态码、协议类错误
+// 一律不重试——非幂等 POST 重复提交风险。
+func (c *Client) sendWithFailover(draft RequestDraft) (TransportResponse, error) {
+	roots := c.candidates.roots
+	// 未配备用网关：不接管地址，直接走 Transport 构造期 BaseURL（零行为变化）
+	if len(roots) <= 1 {
+		return c.transport.Send(draft)
+	}
+	maxAttempts := 1 + min(c.maxRetryCount, max(0, len(roots)-1))
+	var last error
+	attempted := 0
+	for _, root := range roots {
+		if attempted >= maxAttempts {
+			break
+		}
+		attempted++
+		attempt := draft
+		attempt.BaseURL = root
+		resp, err := c.transport.Send(attempt)
+		if err == nil {
+			return resp, nil
+		}
+		if !isPreSendFailure(err) {
+			return TransportResponse{}, err
+		}
+		last = err
+	}
+	return TransportResponse{}, newErrorCause(CodeConfiguration, last,
+		"%s", exhaustedMessage(attempted, len(roots), c.maxRetryCount))
+}
+
+// exhaustedMessage K22：区分「全部候选已尝试」与「达重试上限」。
+func exhaustedMessage(attempted, candidateCount, maxRetry int) string {
+	if attempted < candidateCount {
+		return "网关地址不可用（已尝试 " + strconv.Itoa(attempted) + " 个，已达重试上限 " + strconv.Itoa(maxRetry) + "）"
+	}
+	return "全部网关地址不可用（已尝试 " + strconv.Itoa(attempted) + " 个）"
+}
+
+// isPreSendFailure 判定 pre-send 失败：连接被拒/DNS 失败/主机或网络不可达可切备用（§7.3/K4）。
+//
+// 超时一律不重试：net.Error.Timeout() 无法区分连接超时与读超时，而读超时意味着
+// 请求体已写出，重试会造成非幂等 POST 重复提交。
+func isPreSendFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	for _, target := range []error{
+		syscall.ECONNREFUSED,
+		syscall.EHOSTUNREACH,
+		syscall.ENETUNREACH,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // Suite 返回已装配的算法套件（只读视图）。
@@ -332,7 +447,7 @@ func (c *Client) execute(method, path string, body []byte, level Level, opts ...
 	if err != nil {
 		return VerifyResult{}, TransportResponse{}, err
 	}
-	resp, err := c.transport.Send(draft)
+	resp, err := c.sendWithFailover(draft)
 	if err != nil {
 		return VerifyResult{}, TransportResponse{}, err
 	}

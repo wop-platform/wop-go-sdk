@@ -37,7 +37,12 @@ func (t DefaultTransport) Send(d RequestDraft) (TransportResponse, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	target := joinServerRootAndPath(t.BaseURL, d.Path)
+	// Failover：draft.BaseURL 指定本次投递目标（§7.3），空则用构造期 BaseURL
+	baseURL := d.BaseURL
+	if baseURL == "" {
+		baseURL = t.BaseURL
+	}
+	target := joinServerRootAndPath(baseURL, d.Path)
 	parsed, err := url.Parse(target)
 	if err != nil || !parsed.IsAbs() {
 		return TransportResponse{}, newError(CodeConfiguration, "请求地址非法：%s", target)
@@ -56,7 +61,8 @@ func (t DefaultTransport) Send(d RequestDraft) (TransportResponse, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return TransportResponse{}, newError(CodeConfiguration, "HTTP 发送失败：%v", err)
+		// 保留 cause 链（*url.Error → syscall.Errno / *net.DNSError），供 Failover 判定 pre-send 可重试性
+		return TransportResponse{}, newErrorCause(CodeConfiguration, err, "HTTP 发送失败：%v", err)
 	}
 	defer resp.Body.Close()
 
