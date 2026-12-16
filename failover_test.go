@@ -330,7 +330,6 @@ func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
 	}
 }
 
-
 // --- 阶段判定的边界（§7.3/K4）---
 
 func TestIsPreSendFailure_NonDialOpErrorNotRetryable(t *testing.T) {
