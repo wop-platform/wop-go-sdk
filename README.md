@@ -226,8 +226,8 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
 ## 能力边界与阶段（K9 诚实披露）
 
 - **Failover（备用网关切换）已生效**（config-spec §7.3）：候选集 = `[serverRoot] ++ backupServerRoots`
-  （去重保序），尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`（`maxRetryCount` 缺省 **3**，
-  程序化零值视为未设置按 3 处理；本版不可表达显式「0 次重试」）；仅连接阶段失败切下一台
+  （去重保序），尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`（`maxRetryCount` 缺省 **3**；
+  配置文件或程序化显式写 0 一律视为未设置、按 3 处理，本版不可表达「0 次重试」）；仅连接阶段失败切下一台
   （DNS 不可达 / 连接拒绝 / 路由不可达 / **连接超时**），读超时与任何 HTTP 状态码不重试。
   未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛。
   密钥轮换重置请用 `config.ClearCache()` + `ResetDefault()`（K26）。
