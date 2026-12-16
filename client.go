@@ -213,13 +213,20 @@ func exhaustedMessage(attempted, candidateCount, maxRetry int) string {
 	return "全部网关地址不可用（已尝试 " + strconv.Itoa(attempted) + " 个）"
 }
 
-// isPreSendFailure 判定 pre-send 失败：连接被拒/DNS 失败/主机或网络不可达可切备用（§7.3/K4）。
+// isPreSendFailure 判定 pre-send 失败：连接被拒/DNS 失败/主机或网络不可达/连接超时可切备用（§7.3/K4）。
 //
-// 超时一律不重试：net.Error.Timeout() 无法区分连接超时与读超时，而读超时意味着
-// 请求体已写出，重试会造成非幂等 POST 重复提交。
+// 连接超时与读超时须区分：连接超时（*net.OpError 的 Op=="dial"）时请求体未写出，
+// 切备用无重复副作用；读超时（Op=="read" 或 context deadline）时请求体已发出，
+// 重试会造成非幂等 POST 重复提交，必须致命。
 func isPreSendFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	// 先判连接阶段超时：Go 的 dial 超时错误链含 *net.OpError{Op:"dial"}，
+	// 与读阶段的 "read"/"context deadline exceeded" 可区分。
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {

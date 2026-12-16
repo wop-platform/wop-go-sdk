@@ -2,8 +2,11 @@ package wop
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -196,5 +199,94 @@ func TestExecute_NoBackupKeepsSingleAttempt(t *testing.T) {
 	}
 	if urls[0] != "" {
 		t.Fatalf("无备用时不应改写投递地址，实得 %q", urls[0])
+	}
+}
+
+// --- 连接超时 vs 读超时（K4：须可判别）---
+
+// dialTimeoutErr 构造真实形态的连接超时：*url.Error → *net.OpError{Op:"dial"} → i/o timeout。
+func dialTimeoutErr() error {
+	return &url.Error{
+		Op:  "Get",
+		URL: "http://192.0.2.1:81/",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded},
+	}
+}
+
+// readTimeoutErr 构造真实形态的读超时：*url.Error → *net.OpError{Op:"read"}。
+func readTimeoutErr() error {
+	return &url.Error{
+		Op:  "Get",
+		URL: "http://127.0.0.1:1/",
+		Err: &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
+	}
+}
+
+func TestIsPreSendFailure_DialTimeoutRetryable(t *testing.T) {
+	// 连接超时属 pre-send：请求体未写出，可切备用（与 Java Phase.CONNECT 一致）
+	if !isPreSendFailure(dialTimeoutErr()) {
+		t.Fatal("dial 阶段超时应可重试")
+	}
+}
+
+func TestIsPreSendFailure_ReadTimeoutNotRetryable(t *testing.T) {
+	// 读超时不可重试：请求体已发出，重复提交有副作用
+	if isPreSendFailure(readTimeoutErr()) {
+		t.Fatal("read 阶段超时不应重试")
+	}
+}
+
+func TestExecute_SwitchesOnDialTimeout(t *testing.T) {
+	// 主网关连接超时 → 切到备用（此前该场景直接失败，属可用性缺口）
+	var urls []string
+	backup := okServer(t)
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "http://192.0.2.1:81" // 黑洞地址
+	cfg.GatewayBaseURL = ""
+	cfg.BackupServerRoots = []string{backup.URL}
+	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		if len(urls) == 1 {
+			return TransportResponse{}, newErrorCause(CodeConfiguration, dialTimeoutErr(), "HTTP 发送失败")
+		}
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0)
+
+	if len(urls) != 2 {
+		t.Fatalf("连接超时应切备用，实得 %d 次投递：%v", len(urls), urls)
+	}
+}
+
+func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
+	// 读超时 → 不切备用，原样上抛
+	var urls []string
+	backup := okServer(t)
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "http://127.0.0.1:81"
+	cfg.GatewayBaseURL = ""
+	cfg.BackupServerRoots = []string{backup.URL}
+	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		return TransportResponse{}, newErrorCause(CodeConfiguration, readTimeoutErr(), "HTTP 发送失败")
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0)
+	if err == nil {
+		t.Fatal("读超时应失败")
+	}
+	if len(urls) != 1 {
+		t.Fatalf("读超时不应切备用，实得 %d 次投递", len(urls))
 	}
 }
