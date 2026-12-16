@@ -49,7 +49,7 @@ type Config struct {
 	ServerRoot string
 	// GatewayBaseURL 网关基地址（ServerRoot 的兼容别名，ServerRoot 优先）。
 	GatewayBaseURL string
-	// BackupServerRoots 备用网关根地址（有序，仅全局；Failover P2）。
+	// BackupServerRoots 备用网关根地址（有序，仅全局；仅连接阶段失败时依序切换）。
 	BackupServerRoots []string
 	// ExpiredSeconds 出站签名有效时长（秒），0 → 默认 1800，上限 86400。
 	ExpiredSeconds int64
@@ -139,20 +139,20 @@ func NewClient(cfg Config) (*Client, error) {
 	return c, nil
 }
 
-// failoverPlan 候选集（指针持有，保持 Client 可比较）。
+// failoverPlan Failover 候选集。指针持有：Client 含 slice 字段会失去可比较性，
+// 违反 apidiff 门禁（公共 struct 的可比较性是兼容性契约的一部分）。
 type failoverPlan struct {
 	roots []string
 }
 
 // newFailoverPlan 构建候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。
+//
+// 先归一尾部斜杠再比对：配置层（config.parse）会 trim，但程序化路径
+// NewClient(cfg) 不经该层，直接传 "https://gw/gw/" 与 "https://gw/gw" 会被
+// 当成两个候选，导致对同一台网关多试一次。
 func newFailoverPlan(primary string, backups []string) *failoverPlan {
-	return &failoverPlan{roots: failoverCandidates(primary, backups)}
-}
-
-// failoverCandidates 候选集构建（主网关固定优先 + 备用有序去重）。
-func failoverCandidates(primary string, backups []string) []string {
 	seen := make(map[string]struct{}, len(backups)+1)
-	out := make([]string, 0, len(backups)+1)
+	roots := make([]string, 0, len(backups)+1)
 	add := func(root string) {
 		root = strings.TrimRight(strings.TrimSpace(root), "/")
 		if root == "" {
@@ -162,13 +162,13 @@ func failoverCandidates(primary string, backups []string) []string {
 			return
 		}
 		seen[root] = struct{}{}
-		out = append(out, root)
+		roots = append(roots, root)
 	}
 	add(primary)
-	for _, b := range backups {
-		add(b)
+	for _, backup := range backups {
+		add(backup)
 	}
-	return out
+	return &failoverPlan{roots: roots}
 }
 
 // sendWithFailover 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
@@ -178,9 +178,12 @@ func failoverCandidates(primary string, backups []string) []string {
 // 一律不重试——非幂等 POST 重复提交风险。
 func (c *Client) sendWithFailover(draft RequestDraft) (TransportResponse, error) {
 	roots := c.candidates.roots
-	// 未配备用网关：不接管地址，直接走 Transport 构造期 BaseURL（零行为变化）
+	// 未配备用网关：单次投递，仍显式指定目标地址——避免「注入 Transport 但未设
+	// BaseURL」时纯路径无法拼接（与其余五仓同口径）
 	if len(roots) <= 1 {
-		return c.transport.Send(draft)
+		attempt := draft
+		attempt.BaseURL = roots[0]
+		return c.transport.Send(attempt)
 	}
 	maxAttempts := 1 + min(c.maxRetryCount, max(0, len(roots)-1))
 	var last error
@@ -213,17 +216,26 @@ func exhaustedMessage(attempted, candidateCount, maxRetry int) string {
 	return "全部网关地址不可用（已尝试 " + strconv.Itoa(attempted) + " 个）"
 }
 
-// isPreSendFailure 判定 pre-send 失败：连接被拒/DNS 失败/主机或网络不可达/连接超时可切备用（§7.3/K4）。
+// preSendCodes 连接阶段失败的系统错误码（请求字节未写出，切备用无重复副作用）。
+var preSendCodes = []error{
+	syscall.ECONNREFUSED, // 端口未监听
+	syscall.EHOSTUNREACH, // 主机不可达
+	syscall.ENETUNREACH,  // 网络不可达
+}
+
+// isPreSendFailure 判定 pre-send 失败（§7.3/K4）：仅连接阶段失败可切备用。
 //
-// 连接超时与读超时须区分：连接超时（*net.OpError 的 Op=="dial"）时请求体未写出，
-// 切备用无重复副作用；读超时（Op=="read" 或 context deadline）时请求体已发出，
-// 重试会造成非幂等 POST 重复提交，必须致命。
+// 连接超时与读超时必须区分——两者在 Go 里同为 net.Error，只能靠阶段分辨：
+//
+//	连接超时  *net.OpError{Op:"dial"}  请求体未写出 → 可切
+//	读超时    *net.OpError{Op:"read"}  请求体已发出 → 不可切（非幂等风险）
+//
+// 故先按 Op=="dial" 命中全部连接阶段失败（含 DNS 解析失败与连接超时，实测两者
+// 都被 OpError 包裹），再用 net.Error.Timeout() 兜住读超时。
 func isPreSendFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	// 先判连接阶段超时：Go 的 dial 超时错误链含 *net.OpError{Op:"dial"}，
-	// 与读阶段的 "read"/"context deadline exceeded" 可区分。
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return true
@@ -232,16 +244,13 @@ func isPreSendFailure(err error) bool {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return false
 	}
+	// 兜底：自定义 Transport 可能不经 OpError 包装（裸 DNSError / 系统错误码）
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return true
 	}
-	for _, target := range []error{
-		syscall.ECONNREFUSED,
-		syscall.EHOSTUNREACH,
-		syscall.ENETUNREACH,
-	} {
-		if errors.Is(err, target) {
+	for _, code := range preSendCodes {
+		if errors.Is(err, code) {
 			return true
 		}
 	}

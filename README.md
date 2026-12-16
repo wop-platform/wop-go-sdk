@@ -220,9 +220,10 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
 
 ## 能力边界与阶段（K9 诚实披露）
 
-- **Failover（备用网关切换）属 P2**（config-spec §7.3 / 附录 B）：配置层的
-  `backupServerRoots` 与 `httpClient.maxRetryCount` 已按规范解析与校验（C2），
-  但当前版本候选集仅主网关 `serverRoot`，这两个字段**暂不改变请求行为**。
+- **Failover（备用网关切换）已生效**（config-spec §7.3）：候选集 = `[serverRoot] ++ backupServerRoots`
+  （去重保序），尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`；仅连接阶段失败切下一台
+  （DNS 不可达 / 连接拒绝 / 路由不可达 / **连接超时**），读超时与任何 HTTP 状态码不重试。
+  未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛。
   密钥轮换重置请用 `config.ClearCache()` + `ResetDefault()`（K26）。
 - **请求级覆盖（凭证/超时/主网关地址）属 P1 目标，尚未实现**：本版零实现，
   当前请求级选项支持 `x-wop-request-id` 透传（附录 I，`WithRequestID`）与

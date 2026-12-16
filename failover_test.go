@@ -34,13 +34,31 @@ func okServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+func TestFailoverCandidates_TrailingSlashDeduped(t *testing.T) {
+	// 程序化路径不经 config.parse：主网关带尾斜杠、备用同地址不带，
+	// 归一后应视为同一台（否则会对同一网关多试一次）
+	got := newFailoverPlan("https://a.example.com/gw/", []string{
+		"https://a.example.com/gw",
+		"https://b.example.com/gw/",
+	}).roots
+	want := []string{"https://a.example.com/gw", "https://b.example.com/gw"}
+	if len(got) != len(want) {
+		t.Fatalf("candidates=%v want %v（尾斜杠应归一后去重）", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("candidates[%d]=%q want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestFailoverCandidates_PrimaryFirstDedupOrdered(t *testing.T) {
-	got := failoverCandidates("https://a.example.com/gw", []string{
+	got := newFailoverPlan("https://a.example.com/gw", []string{
 		"https://a.example.com/gw", // 与主网关重复
 		"https://b.example.com/gw",
 		"https://b.example.com/gw", // 备用之间重复
 		"",
-	})
+	}).roots
 	want := []string{"https://a.example.com/gw", "https://b.example.com/gw"}
 	if len(got) != len(want) {
 		t.Fatalf("candidates=%v want %v", got, want)
@@ -179,7 +197,7 @@ func TestExecute_ExhaustedErrorKeepsCause(t *testing.T) {
 }
 
 func TestExecute_NoBackupKeepsSingleAttempt(t *testing.T) {
-	// 未配备用：不接管地址，直接走 Transport 构造期 BaseURL
+	// 未配备用：单次投递，仍显式下发目标地址
 	var urls []string
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
 	cfg.HTTPClient.MaxRetryCount = 3
@@ -197,8 +215,10 @@ func TestExecute_NoBackupKeepsSingleAttempt(t *testing.T) {
 	if len(urls) != 1 {
 		t.Fatalf("单网关只应投递一次，实得 %v", urls)
 	}
-	if urls[0] != "" {
-		t.Fatalf("无备用时不应改写投递地址，实得 %q", urls[0])
+	// 未配备用仍显式下发目标地址（单候选），避免注入 Transport 未设 BaseURL 时无法拼 URL。
+	// testConfig 走 GatewayBaseURL 别名，故与它比对。
+	if urls[0] != cfg.GatewayBaseURL {
+		t.Fatalf("应显式下发网关地址，实得 %q want %q", urls[0], cfg.GatewayBaseURL)
 	}
 }
 
@@ -237,7 +257,7 @@ func TestIsPreSendFailure_ReadTimeoutNotRetryable(t *testing.T) {
 }
 
 func TestExecute_SwitchesOnDialTimeout(t *testing.T) {
-	// 主网关连接超时 → 切到备用（此前该场景直接失败，属可用性缺口）
+	// 主网关连接超时 → 切到备用（连接建立失败，请求体未写出）
 	var urls []string
 	backup := okServer(t)
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
