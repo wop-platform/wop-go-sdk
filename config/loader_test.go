@@ -85,6 +85,26 @@ func TestLoad_ValidConfig(t *testing.T) {
 	}
 }
 
+func TestLoad_ExplicitZeroMaxRetryCountKept(t *testing.T) {
+	// §7.3：0 是合法非负整数，显式 0 须原样保留（不切换），不得被缺省值吞掉
+	ClearCache()
+	dir := t.TempDir()
+	path := writeValidConfig(t, dir, func(doc map[string]any) {
+		doc["httpClient"] = map[string]any{"maxRetryCount": 0}
+	})
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.HTTPClient.MaxRetryCount != 0 {
+		t.Fatalf("显式 0 应保留，实得 %d", cfg.HTTPClient.MaxRetryCount)
+	}
+	if cfg.HTTPClient.ConnectTimeout != 10000 || cfg.HTTPClient.ReadTimeout != 30000 {
+		t.Fatalf("未写的超时字段应取缺省: %+v", cfg.HTTPClient)
+	}
+}
+
 func TestLoad_ValidationErrors(t *testing.T) {
 	dir := t.TempDir()
 	priv, pub := testKeyMaterial(t)

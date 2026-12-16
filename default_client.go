@@ -63,7 +63,7 @@ func NewFromFileConfig(cfg sdkconfig.Config) (*Client, error) {
 		HTTPClient: HTTPClientSettings{
 			ConnectTimeout: cfg.HTTPClient.ConnectTimeout,
 			ReadTimeout:    cfg.HTTPClient.ReadTimeout,
-			MaxRetryCount:  cfg.HTTPClient.MaxRetryCount,
+			MaxRetryCount:  &cfg.HTTPClient.MaxRetryCount,
 		},
 	}
 	return NewClient(wopCfg)

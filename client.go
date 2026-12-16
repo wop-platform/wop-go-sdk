@@ -72,7 +72,7 @@ type Client struct {
 	baseURL        string
 	// candidates Failover 候选集：主网关固定优先 + 备用有序去重（§7.3）。
 	candidates *failoverPlan
-	// maxRetryCount 跨网关重试上限；构造期 0 归一为缺省 defaultMaxRetryCount。
+	// maxRetryCount 跨网关重试上限；构造期 nil 归一为缺省 defaultMaxRetryCount。
 	maxRetryCount int
 }
 
@@ -92,14 +92,14 @@ func NewClient(cfg Config) (*Client, error) {
 	if expired < 0 || expired > SignExpiredSecondsMax {
 		return nil, newError(CodeConfiguration, "ExpiredSeconds 超出允许范围 (0, %d]", SignExpiredSecondsMax)
 	}
-	maxRetryCount := cfg.HTTPClient.MaxRetryCount
-	if maxRetryCount < 0 {
-		// 负值会让 maxAttempts ≤ 0：一次请求都不发
-		return nil, newError(CodeConfiguration, "HTTPClient.MaxRetryCount 须非负")
-	}
-	// K11：程序化零值视为未设置，与 JSON 缺省 3 等价（显式 0 次重试本版不可表达）
-	if maxRetryCount == 0 {
-		maxRetryCount = defaultMaxRetryCount
+	// 指针区分「未设置」与「显式 0」：未设置取缺省 3，显式 0 = 不切换（§7.3）
+	maxRetryCount := defaultMaxRetryCount
+	if cfg.HTTPClient.MaxRetryCount != nil {
+		maxRetryCount = *cfg.HTTPClient.MaxRetryCount
+		if maxRetryCount < 0 {
+			// 负值会让 maxAttempts ≤ 0：一次请求都不发
+			return nil, newError(CodeConfiguration, "HTTPClient.MaxRetryCount 须非负")
+		}
 	}
 
 	baseURL := strings.TrimSpace(cfg.ServerRoot)

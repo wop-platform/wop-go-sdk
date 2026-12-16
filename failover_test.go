@@ -93,7 +93,7 @@ func TestExecute_SwitchesToBackupOnConnectRefused(t *testing.T) {
 	cfg.ServerRoot = closedServerURL(t)
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
 		urls = append(urls, d.BaseURL)
 		signs = append(signs, d.Headers["x-wop-sign"])
@@ -122,9 +122,9 @@ func TestExecute_SwitchesToBackupOnConnectRefused(t *testing.T) {
 	}
 }
 
-func TestExecute_ProgrammaticZeroMaxRetryDefaultsTo3(t *testing.T) {
-	// K11：程序化 MaxRetryCount 零值视为未设置，与 JSON 缺省 3 等价
-	t.Run("零值+备用网关实际切换", func(t *testing.T) {
+func TestExecute_MaxRetryCountSemantics(t *testing.T) {
+	// K11：nil 视为未设置（缺省 3），显式 0 生效（单次投递、不切备用）
+	t.Run("nil+备用网关实际切换", func(t *testing.T) {
 		var urls []string
 		cfg := testConfig(t, "WOP-RSA3072-SHA256")
 		cfg.ServerRoot = "https://primary.example.com/gw"
@@ -145,7 +145,7 @@ func TestExecute_ProgrammaticZeroMaxRetryDefaultsTo3(t *testing.T) {
 		_, _ = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0)
 
 		if len(urls) != 2 || urls[0] != cfg.ServerRoot || urls[1] != cfg.BackupServerRoots[0] {
-			t.Fatalf("程序化零值应切到备用网关，实得 %v", urls)
+			t.Fatalf("nil 应按缺省 3 切到备用网关，实得 %v", urls)
 		}
 	})
 	t.Run("上限 1+min(3,n-1)", func(t *testing.T) {
@@ -179,7 +179,37 @@ func TestExecute_ProgrammaticZeroMaxRetryDefaultsTo3(t *testing.T) {
 			t.Fatalf("K22 消息不符：%v", err)
 		}
 	})
+	t.Run("显式 0 只投递一次", func(t *testing.T) {
+		var urls []string
+		cfg := testConfig(t, "WOP-RSA3072-SHA256")
+		cfg.ServerRoot = "https://primary.example.com/gw"
+		cfg.GatewayBaseURL = ""
+		cfg.BackupServerRoots = []string{"https://backup.example.com/gw"}
+		cfg.HTTPClient.MaxRetryCount = intPtr(0)
+		cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+			urls = append(urls, d.BaseURL)
+			return TransportResponse{}, newErrorCause(CodeConfiguration, syscall.ECONNREFUSED, "HTTP 发送失败")
+		})
+		client, err := NewClient(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0)
+		if err == nil {
+			t.Fatal("显式 0 时主网关不可达应失败，不得切备用")
+		}
+		if len(urls) != 1 || urls[0] != cfg.ServerRoot {
+			t.Fatalf("显式 0 只应投递主网关一次，实得 %v", urls)
+		}
+		if !strings.Contains(err.Error(), "网关地址不可用（已尝试 1 个，已达重试上限 0）") {
+			t.Fatalf("K22 消息不符：%v", err)
+		}
+	})
 }
+
+// intPtr 取整数字面量地址（MaxRetryCount 为 *int：nil 与显式 0 语义不同）。
+func intPtr(v int) *int { return &v }
 
 func TestExecute_ReadTimeoutNotRetried(t *testing.T) {
 	// sent 阶段失败：用自定义 Transport 直接抛非 pre-send 错误，备用不应被尝试
@@ -189,7 +219,7 @@ func TestExecute_ReadTimeoutNotRetried(t *testing.T) {
 	cfg.ServerRoot = "https://primary.example.com/gw"
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	sentinel := newError(CodeConfiguration, "读超时")
 	cfg.Transport = TransportFunc(func(RequestDraft) (TransportResponse, error) {
 		atomic.AddInt64(&backupHits, 1)
@@ -214,7 +244,7 @@ func TestExecute_AllCandidatesExhaustedMessage(t *testing.T) {
 	cfg.ServerRoot = closedServerURL(t)
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{closedServerURL(t)}
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	client, err := NewClient(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +264,7 @@ func TestExecute_RetryLimitMessageWhenCandidatesRemain(t *testing.T) {
 	cfg.ServerRoot = closedServerURL(t)
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{closedServerURL(t), closedServerURL(t)}
-	cfg.HTTPClient.MaxRetryCount = 1
+	cfg.HTTPClient.MaxRetryCount = intPtr(1)
 	cfg.Transport = DefaultTransport{}
 	client, err := NewClient(cfg)
 	if err != nil {
@@ -255,7 +285,7 @@ func TestExecute_ExhaustedErrorKeepsCause(t *testing.T) {
 	cfg.ServerRoot = closedServerURL(t)
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{closedServerURL(t)}
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	client, err := NewClient(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +305,7 @@ func TestExecute_NoBackupKeepsSingleAttempt(t *testing.T) {
 	// 未配备用：单次投递，仍显式下发目标地址
 	var urls []string
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
 		urls = append(urls, d.BaseURL)
 		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
@@ -347,7 +377,7 @@ func TestExecute_SwitchesOnDialTimeout(t *testing.T) {
 	cfg.ServerRoot = "http://192.0.2.1:81" // 黑洞地址
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
 		urls = append(urls, d.BaseURL)
 		if len(urls) == 1 {
@@ -378,7 +408,7 @@ func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
 	cfg.ServerRoot = "http://127.0.0.1:81"
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
-	cfg.HTTPClient.MaxRetryCount = 3
+	cfg.HTTPClient.MaxRetryCount = intPtr(3)
 	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
 		urls = append(urls, d.BaseURL)
 		return TransportResponse{}, newErrorCause(CodeConfiguration, readTimeoutErr(), "HTTP 发送失败")
@@ -448,7 +478,7 @@ func TestExecute_NoGatewayConfiguredSendsThroughTransport(t *testing.T) {
 
 func TestNewClient_RejectsNegativeMaxRetryCount(t *testing.T) {
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.HTTPClient.MaxRetryCount = -1
+	cfg.HTTPClient.MaxRetryCount = intPtr(-1)
 	if _, err := NewClient(cfg); err == nil {
 		t.Fatal("负 maxRetryCount 应被拒绝（否则一次请求都不发）")
 	}
