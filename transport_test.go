@@ -99,7 +99,10 @@ func TestClient_Do_VerifyFailureSurfaces(t *testing.T) {
 	defer srv.Close()
 
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.Transport = DefaultTransport{HTTPClient: srv.Client(), BaseURL: srv.URL}
+	// 地址由 ServerRoot 表达，srv.Client() 只提供 HTTP 客户端
+	cfg.ServerRoot = srv.URL
+	cfg.GatewayBaseURL = ""
+	cfg.Transport = DefaultTransport{HTTPClient: srv.Client()}
 	client, _ := NewClient(cfg)
 
 	res, _, err := client.Do("POST", "/p", []byte("x"), Level0)
@@ -179,7 +182,10 @@ func TestClient_Do_Non2xxGatewayError(t *testing.T) {
 	defer srv.Close()
 
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.Transport = DefaultTransport{BaseURL: srv.URL}
+	// 地址由 ServerRoot 表达（failover 会显式下发 BaseURL），Transport 只提供 HTTP client
+	cfg.ServerRoot = srv.URL
+	cfg.GatewayBaseURL = ""
+	cfg.Transport = DefaultTransport{}
 	client, _ := NewClient(cfg)
 	_, resp, err := client.Do("POST", "/p", []byte("x"), Level0)
 	if err == nil {
@@ -205,7 +211,10 @@ func TestClient_Execute_Non2xx(t *testing.T) {
 	defer srv.Close()
 
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.Transport = DefaultTransport{BaseURL: srv.URL}
+	// 地址由 ServerRoot 表达（failover 会显式下发 BaseURL），Transport 只提供 HTTP client
+	cfg.ServerRoot = srv.URL
+	cfg.GatewayBaseURL = ""
+	cfg.Transport = DefaultTransport{}
 	client, _ := NewClient(cfg)
 	_, err := client.Execute("POST", "/p", []byte("x"), Level0)
 	if _, ok := err.(*GatewayResponseError); !ok {

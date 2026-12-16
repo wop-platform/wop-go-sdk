@@ -465,7 +465,9 @@ func TestCoverageGap_MessageAndTransport(t *testing.T) {
 	}
 	// Do 发送失败（端口不可达）
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.Transport = DefaultTransport{BaseURL: "http://127.0.0.1:1"}
+	cfg.ServerRoot = "http://127.0.0.1:1"
+	cfg.GatewayBaseURL = ""
+	cfg.Transport = DefaultTransport{}
 	deadClient, _ := NewClient(cfg)
 	if _, _, err := deadClient.Do("POST", "/p", []byte("x"), Level0); err == nil {
 		t.Error("Do 发送失败应透出")

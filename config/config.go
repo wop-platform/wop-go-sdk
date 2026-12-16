@@ -7,9 +7,8 @@ type Config struct {
 	MerchantPrivateKey string
 	PlatformPublicKey  string
 	ServerRoot         string
-	// BackupServerRoots 备用网关根地址（有序，仅全局）。字段按 config-spec §3.3 解析与校验，
-	// 但故障转移（Failover）属 P2 阶段（config-spec §7.3 / 附录 B）：当前版本候选仅 ServerRoot，
-	// 本字段暂不改变请求行为——K9 能力边界诚实披露。
+	// BackupServerRoots 备用网关根地址（有序，仅全局）。候选集 = [ServerRoot] ++ 本字段
+	// （去重保序），仅连接阶段失败时依序切换（config-spec §7.3）。
 	BackupServerRoots []string
 	ExpiredSeconds    int64
 	HTTPClient        HTTPClientConfig
@@ -19,7 +18,7 @@ type Config struct {
 type HTTPClientConfig struct {
 	ConnectTimeout int
 	ReadTimeout    int
-	// MaxRetryCount 跨域名重试上限。按 config-spec §3.3 解析，随 Failover（P2）生效；
-	// 当前版本无重试语义，暂不改变请求行为——K9 能力边界诚实披露。
+	// MaxRetryCount 跨网关重试上限，配合 BackupServerRoots 生效（config-spec §7.3）；
+	// JSON 缺省 3，显式 0 生效（不切换，只打主网关）。
 	MaxRetryCount int
 }

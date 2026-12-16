@@ -22,7 +22,7 @@ type TransportResponse struct {
 
 // DefaultTransport 默认 net/http 适配器。
 type DefaultTransport struct {
-	// HTTPClient 为 nil 时使用 http.DefaultClient。
+	// HTTPClient 为 nil 时使用共享的默认实例（禁跟随重定向，§7.4.1）。
 	HTTPClient *http.Client
 	// BaseURL 网关基地址；draft.Path 拼接其上。为空时 draft.Path 须为完整 URL。
 	BaseURL string
@@ -31,13 +31,21 @@ type DefaultTransport struct {
 // maxResponseBytes 响应体读取上限（10MB 线上体上限 + 信封膨胀余量，防失控读）。
 const maxResponseBytes = 11 << 20
 
+// fallbackHTTPClient 未注入 HTTPClient 时复用的默认实例（禁跟随重定向，§7.4.1）。
+var fallbackHTTPClient = newDefaultHTTPClient(HTTPClientSettings{})
+
 // Send 实现 Transport：构建 http.Request 并发送，读取响应体。
 func (t DefaultTransport) Send(d RequestDraft) (TransportResponse, error) {
 	client := t.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = fallbackHTTPClient
 	}
-	target := joinServerRootAndPath(t.BaseURL, d.Path)
+	// Failover：draft.BaseURL 指定本次投递目标（§7.3），空则用构造期 BaseURL
+	baseURL := d.BaseURL
+	if baseURL == "" {
+		baseURL = t.BaseURL
+	}
+	target := joinServerRootAndPath(baseURL, d.Path)
 	parsed, err := url.Parse(target)
 	if err != nil || !parsed.IsAbs() {
 		return TransportResponse{}, newError(CodeConfiguration, "请求地址非法：%s", target)
@@ -56,7 +64,8 @@ func (t DefaultTransport) Send(d RequestDraft) (TransportResponse, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return TransportResponse{}, newError(CodeConfiguration, "HTTP 发送失败：%v", err)
+		// 保留 cause 链（*url.Error → syscall.Errno / *net.DNSError），供 Failover 判定 pre-send 可重试性
+		return TransportResponse{}, newErrorCause(CodeConfiguration, err, "HTTP 发送失败：%v", err)
 	}
 	defer resp.Body.Close()
 

@@ -75,6 +75,27 @@ func TestRoundTripperTransportBridgesAndBlocksRedirect(t *testing.T) { // spec:�
 	}
 }
 
+func TestDefaultTransportWithoutClientBlocksRedirect(t *testing.T) { // spec:§7.4.1 重定向关闭
+	// 未注入 HTTPClient 时的兜底客户端同样不得跟随重定向
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tr := DefaultTransport{BaseURL: srv.URL}
+	resp, err := tr.Send(RequestDraft{Method: "GET", Path: "/redirect", Headers: map[string]string{}})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("3xx 须原样返回（不跟随重定向）, got %d", resp.StatusCode)
+	}
+}
+
 func TestNewDefaultHTTPClientTimeoutDefaults(t *testing.T) { // spec:§3.3 httpClient 缺省值
 	c := newDefaultHTTPClient(HTTPClientSettings{}) // 全零 → 缺省 10000/30000
 	tr, ok := c.Transport.(*http.Transport)

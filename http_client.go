@@ -7,11 +7,15 @@ import (
 	"time"
 )
 
+// defaultMaxRetryCount MaxRetryCount 未设置（nil）时的缺省值，与 JSON 缺省一致（3）。
+const defaultMaxRetryCount = 3
+
 // HTTPClientSettings 全局 HTTP 客户端参数（与 JSON httpClient 对象对应）。
 type HTTPClientSettings struct {
 	ConnectTimeout int
 	ReadTimeout    int
-	MaxRetryCount  int
+	// MaxRetryCount 跨网关重试上限；nil = 未设置 → 缺省 3，显式 0 = 不切换（§7.3）。
+	MaxRetryCount *int
 }
 
 // newDefaultHTTPClient 按全局参数构造默认 HTTP 客户端（缺省 10000/30000，重定向关闭 §7.4.1）。

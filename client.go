@@ -3,10 +3,14 @@ package wop
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
+	"net"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +31,9 @@ type RequestDraft struct {
 	Path     string
 	Headers  map[string]string
 	WireBody []byte
+	// BaseURL 本次投递目标网关（Failover 候选之一）；空 = 用 Transport 构造期 BaseURL。
+	// 签名覆盖的是 Path 而非 host，故同一份草稿可投递到任意候选网关，重试不改变签名语义。
+	BaseURL string
 }
 
 // Config 商户接入配置。密钥材料为字符串（PEM 或 Base64 单行，D12）。
@@ -43,7 +50,7 @@ type Config struct {
 	ServerRoot string
 	// GatewayBaseURL 网关基地址（ServerRoot 的兼容别名，ServerRoot 优先）。
 	GatewayBaseURL string
-	// BackupServerRoots 备用网关根地址（有序，仅全局；Failover P2）。
+	// BackupServerRoots 备用网关根地址（有序，仅全局；仅连接阶段失败时依序切换）。
 	BackupServerRoots []string
 	// ExpiredSeconds 出站签名有效时长（秒），0 → 默认 1800，上限 86400。
 	ExpiredSeconds int64
@@ -63,6 +70,10 @@ type Client struct {
 	platformPub    pubKey
 	transport      Transport
 	baseURL        string
+	// candidates Failover 候选集：主网关固定优先 + 备用有序去重（§7.3）。
+	candidates *failoverPlan
+	// maxRetryCount 跨网关重试上限；构造期 nil 归一为缺省 defaultMaxRetryCount。
+	maxRetryCount int
 }
 
 // NewClient 解析并校验配置（套件原子装配 + 密钥格式/位数校验，错误均明确）。
@@ -81,6 +92,15 @@ func NewClient(cfg Config) (*Client, error) {
 	if expired < 0 || expired > SignExpiredSecondsMax {
 		return nil, newError(CodeConfiguration, "ExpiredSeconds 超出允许范围 (0, %d]", SignExpiredSecondsMax)
 	}
+	// 指针区分「未设置」与「显式 0」：未设置取缺省 3，显式 0 = 不切换（§7.3）
+	maxRetryCount := defaultMaxRetryCount
+	if cfg.HTTPClient.MaxRetryCount != nil {
+		maxRetryCount = *cfg.HTTPClient.MaxRetryCount
+		if maxRetryCount < 0 {
+			// 负值会让 maxAttempts ≤ 0：一次请求都不发
+			return nil, newError(CodeConfiguration, "HTTPClient.MaxRetryCount 须非负")
+		}
+	}
 
 	baseURL := strings.TrimSpace(cfg.ServerRoot)
 	if baseURL == "" {
@@ -92,6 +112,8 @@ func NewClient(cfg Config) (*Client, error) {
 		expiredSeconds: expired,
 		transport:      cfg.Transport,
 		baseURL:        strings.TrimRight(baseURL, "/"),
+		candidates:     newFailoverPlan(baseURL, cfg.BackupServerRoots),
+		maxRetryCount:  maxRetryCount,
 	}
 
 	switch {
@@ -124,6 +146,149 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 	}
 	return c, nil
+}
+
+// failoverPlan Failover 候选集。
+type failoverPlan struct {
+	roots []string
+}
+
+// newFailoverPlan 构建候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。
+//
+// 先归一尾部斜杠再比对：配置层（config.parseConfigBytes）会 trim，但程序化路径
+// NewClient(cfg) 不经该层，直接传 "https://gw/gw/" 与 "https://gw/gw" 会被
+// 当成两个候选，导致对同一台网关多试一次。
+func newFailoverPlan(primary string, backups []string) *failoverPlan {
+	seen := make(map[string]struct{}, len(backups)+1)
+	roots := make([]string, 0, len(backups)+1)
+	add := func(root string) {
+		root = strings.TrimRight(strings.TrimSpace(root), "/")
+		if root == "" {
+			return
+		}
+		key := candidateKey(root)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, root)
+	}
+	add(primary)
+	for _, backup := range backups {
+		add(backup)
+	}
+	return &failoverPlan{roots: roots}
+}
+
+// candidateKey 候选去重键：host 小写、去显式默认端口；解析失败时原样作键。
+// 否则同一台网关的 https://gw:443/gw 与 https://GW/gw 会各占一次重试预算。
+func candidateKey(root string) string {
+	u, err := url.Parse(root)
+	if err != nil || u.Host == "" {
+		return root
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "https" && u.Port() == "443" {
+		return "https://" + host + u.EscapedPath()
+	}
+	if u.Port() == "" {
+		return strings.ToLower(u.Scheme) + "://" + host + u.EscapedPath()
+	}
+	return strings.ToLower(u.Scheme) + "://" + host + ":" + u.Port() + u.EscapedPath()
+}
+
+// sendWithFailover 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
+//
+// 签名覆盖的是 Path 而非 host，故同一份 draft 可投递到任意候选网关，
+// 重试不改变签名语义。读超时（请求体已写出）、HTTP 状态码、协议类错误
+// 一律不重试——非幂等 POST 重复提交风险。
+func (c *Client) sendWithFailover(draft RequestDraft) (TransportResponse, error) {
+	roots := c.candidates.roots
+	// 未配置任何网关根地址：交给 Transport 按其自身 BaseURL 发送
+	if len(roots) == 0 {
+		return c.transport.Send(draft)
+	}
+	// 未配备用网关：单次投递，仍显式指定目标地址——避免「注入 Transport 但未设
+	// BaseURL」时纯路径无法拼接（与其余五仓同口径）
+	if len(roots) == 1 {
+		attempt := draft
+		attempt.BaseURL = roots[0]
+		return c.transport.Send(attempt)
+	}
+	maxAttempts := 1 + min(c.maxRetryCount, max(0, len(roots)-1))
+	var last error
+	attempted := 0
+	for _, root := range roots {
+		if attempted >= maxAttempts {
+			break
+		}
+		attempted++
+		attempt := draft
+		attempt.BaseURL = root
+		resp, err := c.transport.Send(attempt)
+		if err == nil {
+			return resp, nil
+		}
+		if !isPreSendFailure(err) {
+			return TransportResponse{}, err
+		}
+		last = err
+	}
+	return TransportResponse{}, newErrorCause(CodeConfiguration, last,
+		"%s", exhaustedMessage(attempted, len(roots), c.maxRetryCount))
+}
+
+// exhaustedMessage K22：区分「全部候选已尝试」与「达重试上限」。
+func exhaustedMessage(attempted, candidateCount, maxRetry int) string {
+	if attempted < candidateCount {
+		return "网关地址不可用（已尝试 " + strconv.Itoa(attempted) + " 个，已达重试上限 " + strconv.Itoa(maxRetry) + "）"
+	}
+	return "全部网关地址不可用（已尝试 " + strconv.Itoa(attempted) + " 个）"
+}
+
+// preSendCodes 连接阶段失败的系统错误码（请求字节未写出，切备用无重复副作用）。
+var preSendCodes = []error{
+	syscall.ECONNREFUSED, // 端口未监听
+	syscall.EHOSTUNREACH, // 主机不可达
+	syscall.ENETUNREACH,  // 网络不可达
+}
+
+// isPreSendFailure 判定 pre-send 失败（§7.3/K4）：仅连接阶段失败可切备用。
+//
+// 连接超时与读超时必须区分——两者在 Go 里同为 net.Error，只能靠阶段分辨：
+//
+//	连接超时  *net.OpError{Op:"dial"}           请求体未写出 → 可切
+//	读超时    *url.Error → http.timeoutError   请求体已发出 → 不可切（非幂等风险）
+//	         （http_client.go ResponseHeaderTimeout；无 OpError 阶段信息）
+//
+// 故只认 Op=="dial" 这一条：opErr 存在却非 dial（write/read）说明请求体已开始写出，
+// 此时即使 errno 是 EHOSTUNREACH/ENETUNREACH 也不可重试。裸 DNSError（不经 OpError
+// 包装）与裸连接错误码只在无 OpError 阶段信息时兜底。
+func isPreSendFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		// 有阶段信息就只信阶段：非 dial 一律不可重试
+		return opErr.Op == "dial"
+	}
+	// 无阶段信息：DNS 解析失败与连接拒绝/路由不可达都发生在请求写出之前。
+	// 注意先于 net.Error.Timeout() 判定——DNSError 也实现 net.Error，超时 DNS 同样可切。
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	for _, code := range preSendCodes {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
 }
 
 // Suite 返回已装配的算法套件（只读视图）。
@@ -343,7 +508,7 @@ func (c *Client) execute(method, path string, body any, level Level, opts ...Req
 	if err != nil {
 		return VerifyResult{}, TransportResponse{}, err
 	}
-	resp, err := c.transport.Send(draft)
+	resp, err := c.sendWithFailover(draft)
 	if err != nil {
 		return VerifyResult{}, TransportResponse{}, err
 	}
