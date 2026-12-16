@@ -19,6 +19,6 @@ type HTTPClientConfig struct {
 	ConnectTimeout int
 	ReadTimeout    int
 	// MaxRetryCount 跨网关重试上限，配合 BackupServerRoots 生效（config-spec §7.3）；
-	// 0 = 不切换，只打主网关。
+	// 0 视为未设置，构造期按缺省 3 处理（本版不可表达显式 0 次重试）。
 	MaxRetryCount int
 }

@@ -71,9 +71,8 @@ type Client struct {
 	transport      Transport
 	baseURL        string
 	// candidates Failover 候选集：主网关固定优先 + 备用有序去重（§7.3）。
-	// 指针类型保持 Client 可比较（apidiff 门禁：加切片字段会破坏 comparable）。
 	candidates *failoverPlan
-	// maxRetryCount 跨网关重试上限；0 = 不切换，只打主网关。
+	// maxRetryCount 跨网关重试上限；构造期 0 归一为缺省 defaultMaxRetryCount。
 	maxRetryCount int
 }
 
@@ -93,9 +92,14 @@ func NewClient(cfg Config) (*Client, error) {
 	if expired < 0 || expired > SignExpiredSecondsMax {
 		return nil, newError(CodeConfiguration, "ExpiredSeconds 超出允许范围 (0, %d]", SignExpiredSecondsMax)
 	}
-	if cfg.HTTPClient.MaxRetryCount < 0 {
+	maxRetryCount := cfg.HTTPClient.MaxRetryCount
+	if maxRetryCount < 0 {
 		// 负值会让 maxAttempts ≤ 0：一次请求都不发
 		return nil, newError(CodeConfiguration, "HTTPClient.MaxRetryCount 须非负")
+	}
+	// K11：程序化零值视为未设置，与 JSON 缺省 3 等价（显式 0 次重试本版不可表达）
+	if maxRetryCount == 0 {
+		maxRetryCount = defaultMaxRetryCount
 	}
 
 	baseURL := strings.TrimSpace(cfg.ServerRoot)
@@ -109,7 +113,7 @@ func NewClient(cfg Config) (*Client, error) {
 		transport:      cfg.Transport,
 		baseURL:        strings.TrimRight(baseURL, "/"),
 		candidates:     newFailoverPlan(baseURL, cfg.BackupServerRoots),
-		maxRetryCount:  cfg.HTTPClient.MaxRetryCount,
+		maxRetryCount:  maxRetryCount,
 	}
 
 	switch {
@@ -144,15 +148,14 @@ func NewClient(cfg Config) (*Client, error) {
 	return c, nil
 }
 
-// failoverPlan Failover 候选集。指针持有：Client 含 slice 字段会失去可比较性，
-// 违反 apidiff 门禁（公共 struct 的可比较性是兼容性契约的一部分）。
+// failoverPlan Failover 候选集。
 type failoverPlan struct {
 	roots []string
 }
 
 // newFailoverPlan 构建候选集：主网关固定优先 + 备用有序，去重保序（§7.3）。
 //
-// 先归一尾部斜杠再比对：配置层（config.parse）会 trim，但程序化路径
+// 先归一尾部斜杠再比对：配置层（config.parseConfigBytes）会 trim，但程序化路径
 // NewClient(cfg) 不经该层，直接传 "https://gw/gw/" 与 "https://gw/gw" 会被
 // 当成两个候选，导致对同一台网关多试一次。
 func newFailoverPlan(primary string, backups []string) *failoverPlan {
@@ -254,8 +257,9 @@ var preSendCodes = []error{
 //
 // 连接超时与读超时必须区分——两者在 Go 里同为 net.Error，只能靠阶段分辨：
 //
-//	连接超时  *net.OpError{Op:"dial"}  请求体未写出 → 可切
-//	读超时    *net.OpError{Op:"read"}  请求体已发出 → 不可切（非幂等风险）
+//	连接超时  *net.OpError{Op:"dial"}           请求体未写出 → 可切
+//	读超时    *url.Error → http.timeoutError   请求体已发出 → 不可切（非幂等风险）
+//	         （http_client.go ResponseHeaderTimeout；无 OpError 阶段信息）
 //
 // 故只认 Op=="dial" 这一条：opErr 存在却非 dial（write/read）说明请求体已开始写出，
 // 此时即使 errno 是 EHOSTUNREACH/ENETUNREACH 也不可重试。裸 DNSError（不经 OpError

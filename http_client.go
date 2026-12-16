@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// defaultMaxRetryCount 程序化配置未设 MaxRetryCount 时的缺省值，与 JSON 缺省一致（3）。
+const defaultMaxRetryCount = 3
+
 // HTTPClientSettings 全局 HTTP 客户端参数（与 JSON httpClient 对象对应）。
 type HTTPClientSettings struct {
 	ConnectTimeout int

@@ -35,7 +35,7 @@ func okServer(t *testing.T) *httptest.Server {
 }
 
 func TestFailoverCandidates_TrailingSlashDeduped(t *testing.T) {
-	// 程序化路径不经 config.parse：主网关带尾斜杠、备用同地址不带，
+	// 程序化路径不经 config.parseConfigBytes：主网关带尾斜杠、备用同地址不带，
 	// 归一后应视为同一台（否则会对同一网关多试一次）
 	got := newFailoverPlan("https://a.example.com/gw/", []string{
 		"https://a.example.com/gw",
@@ -120,6 +120,65 @@ func TestExecute_SwitchesToBackupOnConnectRefused(t *testing.T) {
 	if len(signs) != 2 || signs[0] == "" || signs[0] != signs[1] {
 		t.Fatalf("两台应收到同一份签名头（签名覆盖 path 非 host），got %v", signs)
 	}
+}
+
+func TestExecute_ProgrammaticZeroMaxRetryDefaultsTo3(t *testing.T) {
+	// K11：程序化 MaxRetryCount 零值视为未设置，与 JSON 缺省 3 等价
+	t.Run("零值+备用网关实际切换", func(t *testing.T) {
+		var urls []string
+		cfg := testConfig(t, "WOP-RSA3072-SHA256")
+		cfg.ServerRoot = "https://primary.example.com/gw"
+		cfg.GatewayBaseURL = ""
+		cfg.BackupServerRoots = []string{"https://backup.example.com/gw"}
+		cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+			urls = append(urls, d.BaseURL)
+			if len(urls) == 1 {
+				return TransportResponse{}, newErrorCause(CodeConfiguration, syscall.ECONNREFUSED, "HTTP 发送失败")
+			}
+			return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+		})
+		client, err := NewClient(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, _ = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0)
+
+		if len(urls) != 2 || urls[0] != cfg.ServerRoot || urls[1] != cfg.BackupServerRoots[0] {
+			t.Fatalf("程序化零值应切到备用网关，实得 %v", urls)
+		}
+	})
+	t.Run("上限 1+min(3,n-1)", func(t *testing.T) {
+		var urls []string
+		cfg := testConfig(t, "WOP-RSA3072-SHA256")
+		cfg.ServerRoot = "https://gw1.example.com/gw"
+		cfg.GatewayBaseURL = ""
+		cfg.BackupServerRoots = []string{
+			"https://gw2.example.com/gw",
+			"https://gw3.example.com/gw",
+			"https://gw4.example.com/gw",
+			"https://gw5.example.com/gw",
+		}
+		cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+			urls = append(urls, d.BaseURL)
+			return TransportResponse{}, newErrorCause(CodeConfiguration, syscall.ECONNREFUSED, "HTTP 发送失败")
+		})
+		client, err := NewClient(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0)
+		if err == nil {
+			t.Fatal("全部候选不可达应失败")
+		}
+		if len(urls) != 4 {
+			t.Fatalf("5 候选 + 缺省 3 应尝试 1+min(3,4)=4 次，实得 %d：%v", len(urls), urls)
+		}
+		if !strings.Contains(err.Error(), "网关地址不可用（已尝试 4 个，已达重试上限 3）") {
+			t.Fatalf("K22 消息不符：%v", err)
+		}
+	})
 }
 
 func TestExecute_ReadTimeoutNotRetried(t *testing.T) {
@@ -249,12 +308,20 @@ func dialTimeoutErr() error {
 	}
 }
 
-// readTimeoutErr 构造真实形态的读超时：*url.Error → *net.OpError{Op:"read"}。
+// headerTimeoutErr 模拟 http_client.go:32 ResponseHeaderTimeout 的真实读超时形态：
+// *url.Error → http.timeoutError（实现 net.Error 且 Timeout()==true，无 OpError 阶段信息）。
+type headerTimeoutErr struct{}
+
+func (headerTimeoutErr) Error() string   { return "net/http: timeout awaiting response headers" }
+func (headerTimeoutErr) Timeout() bool   { return true }
+func (headerTimeoutErr) Temporary() bool { return true }
+
+// readTimeoutErr 构造真实形态的读超时：*url.Error → http.timeoutError。
 func readTimeoutErr() error {
 	return &url.Error{
-		Op:  "Get",
+		Op:  "Post",
 		URL: "http://127.0.0.1:1/",
-		Err: &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
+		Err: headerTimeoutErr{},
 	}
 }
 
