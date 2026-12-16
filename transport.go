@@ -22,7 +22,7 @@ type TransportResponse struct {
 
 // DefaultTransport 默认 net/http 适配器。
 type DefaultTransport struct {
-	// HTTPClient 为 nil 时使用 http.DefaultClient。
+	// HTTPClient 为 nil 时使用共享的默认实例（禁跟随重定向，§7.4.1）。
 	HTTPClient *http.Client
 	// BaseURL 网关基地址；draft.Path 拼接其上。为空时 draft.Path 须为完整 URL。
 	BaseURL string
@@ -31,12 +31,14 @@ type DefaultTransport struct {
 // maxResponseBytes 响应体读取上限（10MB 线上体上限 + 信封膨胀余量，防失控读）。
 const maxResponseBytes = 11 << 20
 
+// fallbackHTTPClient 未注入 HTTPClient 时复用的默认实例（禁跟随重定向，§7.4.1）。
+var fallbackHTTPClient = newDefaultHTTPClient(HTTPClientSettings{})
+
 // Send 实现 Transport：构建 http.Request 并发送，读取响应体。
 func (t DefaultTransport) Send(d RequestDraft) (TransportResponse, error) {
 	client := t.HTTPClient
 	if client == nil {
-		// §7.4.1：http.DefaultClient 会跟随重定向——退回时换成禁跟随的默认客户端
-		client = newDefaultHTTPClient(HTTPClientSettings{})
+		client = fallbackHTTPClient
 	}
 	// Failover：draft.BaseURL 指定本次投递目标（§7.3），空则用构造期 BaseURL
 	baseURL := d.BaseURL
