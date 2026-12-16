@@ -308,7 +308,7 @@ func dialTimeoutErr() error {
 	}
 }
 
-// headerTimeoutErr 模拟 http_client.go:32 ResponseHeaderTimeout 的真实读超时形态：
+// headerTimeoutErr 模拟默认客户端 ResponseHeaderTimeout（http_client.go）的真实读超时形态：
 // *url.Error → http.timeoutError（实现 net.Error 且 Timeout()==true，无 OpError 阶段信息）。
 type headerTimeoutErr struct{}
 
