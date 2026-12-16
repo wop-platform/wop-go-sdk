@@ -35,7 +35,8 @@ const maxResponseBytes = 11 << 20
 func (t DefaultTransport) Send(d RequestDraft) (TransportResponse, error) {
 	client := t.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		// §7.4.1：http.DefaultClient 会跟随重定向——退回时换成禁跟随的默认客户端
+		client = newDefaultHTTPClient(HTTPClientSettings{})
 	}
 	// Failover：draft.BaseURL 指定本次投递目标（§7.3），空则用构造期 BaseURL
 	baseURL := d.BaseURL
