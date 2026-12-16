@@ -207,6 +207,7 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
 自定义 `Transport` 收到含本次目标 `RequestDraft.BaseURL` 的草稿；`DefaultTransport` 与
 `RoundTripperTransport` 按它切换网关。若自写 `TransportFunc` 忽略 `BaseURL`（只认构造期或
 固定地址），多候选时会重复投递同一地址——K22「已尝试 N 个」按**实际尝试次数**计（规格字面）。
+禁跟随重定向（§7.4.1）由适配器自理，SDK 只保证上述两个默认适配器不跟随。
 
 ## 破坏性变更（0.x）
 
