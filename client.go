@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -92,6 +93,10 @@ func NewClient(cfg Config) (*Client, error) {
 	if expired < 0 || expired > SignExpiredSecondsMax {
 		return nil, newError(CodeConfiguration, "ExpiredSeconds 超出允许范围 (0, %d]", SignExpiredSecondsMax)
 	}
+	if cfg.HTTPClient.MaxRetryCount < 0 {
+		// 负值会让 maxAttempts ≤ 0：一次请求都不发
+		return nil, newError(CodeConfiguration, "HTTPClient.MaxRetryCount 须非负")
+	}
 
 	baseURL := strings.TrimSpace(cfg.ServerRoot)
 	if baseURL == "" {
@@ -158,10 +163,11 @@ func newFailoverPlan(primary string, backups []string) *failoverPlan {
 		if root == "" {
 			return
 		}
-		if _, dup := seen[root]; dup {
+		key := candidateKey(root)
+		if _, dup := seen[key]; dup {
 			return
 		}
-		seen[root] = struct{}{}
+		seen[key] = struct{}{}
 		roots = append(roots, root)
 	}
 	add(primary)
@@ -171,6 +177,23 @@ func newFailoverPlan(primary string, backups []string) *failoverPlan {
 	return &failoverPlan{roots: roots}
 }
 
+// candidateKey 候选去重键：host 小写、去显式默认端口；解析失败时原样作键。
+// 否则同一台网关的 https://gw:443/gw 与 https://GW/gw 会各占一次重试预算。
+func candidateKey(root string) string {
+	u, err := url.Parse(root)
+	if err != nil || u.Host == "" {
+		return root
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "https" && u.Port() == "443" {
+		return "https://" + host + u.EscapedPath()
+	}
+	if u.Port() == "" {
+		return strings.ToLower(u.Scheme) + "://" + host + u.EscapedPath()
+	}
+	return strings.ToLower(u.Scheme) + "://" + host + ":" + u.Port() + u.EscapedPath()
+}
+
 // sendWithFailover 按候选集投递，仅在 pre-send 失败时切下一台（§7.3/K4）。
 //
 // 签名覆盖的是 Path 而非 host，故同一份 draft 可投递到任意候选网关，
@@ -178,9 +201,13 @@ func newFailoverPlan(primary string, backups []string) *failoverPlan {
 // 一律不重试——非幂等 POST 重复提交风险。
 func (c *Client) sendWithFailover(draft RequestDraft) (TransportResponse, error) {
 	roots := c.candidates.roots
+	// 未配置任何网关根地址：交给 Transport 按其自身 BaseURL 发送
+	if len(roots) == 0 {
+		return c.transport.Send(draft)
+	}
 	// 未配备用网关：单次投递，仍显式指定目标地址——避免「注入 Transport 但未设
 	// BaseURL」时纯路径无法拼接（与其余五仓同口径）
-	if len(roots) <= 1 {
+	if len(roots) == 1 {
 		attempt := draft
 		attempt.BaseURL = roots[0]
 		return c.transport.Send(attempt)
@@ -230,24 +257,27 @@ var preSendCodes = []error{
 //	连接超时  *net.OpError{Op:"dial"}  请求体未写出 → 可切
 //	读超时    *net.OpError{Op:"read"}  请求体已发出 → 不可切（非幂等风险）
 //
-// 故先按 Op=="dial" 命中全部连接阶段失败（含 DNS 解析失败与连接超时，实测两者
-// 都被 OpError 包裹），再用 net.Error.Timeout() 兜住读超时。
+// 故只认 Op=="dial" 这一条：opErr 存在却非 dial（write/read）说明请求体已开始写出，
+// 此时即使 errno 是 EHOSTUNREACH/ENETUNREACH 也不可重试。裸 DNSError（不经 OpError
+// 包装）与裸连接错误码只在无 OpError 阶段信息时兜底。
 func isPreSendFailure(err error) bool {
 	if err == nil {
 		return false
 	}
 	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	if errors.As(err, &opErr) {
+		// 有阶段信息就只信阶段：非 dial 一律不可重试
+		return opErr.Op == "dial"
+	}
+	// 无阶段信息：DNS 解析失败与连接拒绝/路由不可达都发生在请求写出之前。
+	// 注意先于 net.Error.Timeout() 判定——DNSError 也实现 net.Error，超时 DNS 同样可切。
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
 		return true
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return false
-	}
-	// 兜底：自定义 Transport 可能不经 OpError 包装（裸 DNSError / 系统错误码）
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return true
 	}
 	for _, code := range preSendCodes {
 		if errors.Is(err, code) {

@@ -70,6 +70,21 @@ func TestFailoverCandidates_PrimaryFirstDedupOrdered(t *testing.T) {
 	}
 }
 
+func TestCandidatesDedupEquivalentHostForms(t *testing.T) {
+	// 同一台网关的大小写/显式默认端口写法不得各占一次重试预算
+	plan := newFailoverPlan("https://GW.example.com:443/gw", []string{
+		"https://gw.example.com/gw",
+		"https://gw.example.com:8443/gw",
+	})
+	got := plan.roots
+	if len(got) != 2 {
+		t.Fatalf("等价写法应合并，实得 %v", got)
+	}
+	if got[0] != "https://GW.example.com:443/gw" || got[1] != "https://gw.example.com:8443/gw" {
+		t.Fatalf("去重须保序且保留首个写法，实得 %v", got)
+	}
+}
+
 func TestExecute_SwitchesToBackupOnConnectRefused(t *testing.T) {
 	var urls []string
 	var signs []string
@@ -99,8 +114,8 @@ func TestExecute_SwitchesToBackupOnConnectRefused(t *testing.T) {
 	if len(urls) != 2 {
 		t.Fatalf("应投递两台，实得 %d：%v", len(urls), urls)
 	}
-	if urls[0] == urls[1] {
-		t.Fatalf("第二台应为备用地址，实得 %v", urls)
+	if urls[0] != cfg.ServerRoot || urls[1] != backup.URL {
+		t.Fatalf("第一台须为主网关、第二台须为备用网关，实得 %v（主=%q 备=%q）", urls, cfg.ServerRoot, backup.URL)
 	}
 	if len(signs) != 2 || signs[0] == "" || signs[0] != signs[1] {
 		t.Fatalf("两台应收到同一份签名头（签名覆盖 path 非 host），got %v", signs)
@@ -116,9 +131,10 @@ func TestExecute_ReadTimeoutNotRetried(t *testing.T) {
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
 	cfg.HTTPClient.MaxRetryCount = 3
+	sentinel := newError(CodeConfiguration, "读超时")
 	cfg.Transport = TransportFunc(func(RequestDraft) (TransportResponse, error) {
 		atomic.AddInt64(&backupHits, 1)
-		return TransportResponse{}, newError(CodeConfiguration, "读超时")
+		return TransportResponse{}, sentinel
 	})
 	client, err := NewClient(cfg)
 	if err != nil {
@@ -126,8 +142,8 @@ func TestExecute_ReadTimeoutNotRetried(t *testing.T) {
 	}
 
 	_, err = client.Execute("POST", "/p", []byte("x"), Level0)
-	if err == nil {
-		t.Fatal("不可重试错误应原样上抛")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("不可重试错误须原样上抛传输层错误，实得 %v", err)
 	}
 	if atomic.LoadInt64(&backupHits) != 1 {
 		t.Fatalf("不可重试错误只应投递一次，实得 %d", backupHits)
@@ -191,8 +207,8 @@ func TestExecute_ExhaustedErrorKeepsCause(t *testing.T) {
 	if !errors.As(err, &wopErr) {
 		t.Fatalf("应为 *wop.Error，实得 %T", err)
 	}
-	if wopErr.Cause == nil {
-		t.Fatal("耗尽错误应保留最后一次异常为 Cause")
+	if !errors.Is(wopErr.Cause, syscall.ECONNREFUSED) {
+		t.Fatalf("耗尽错误 Cause 须为最后一次连接错误，实得 %v", wopErr.Cause)
 	}
 }
 
@@ -282,6 +298,9 @@ func TestExecute_SwitchesOnDialTimeout(t *testing.T) {
 	if len(urls) != 2 {
 		t.Fatalf("连接超时应切备用，实得 %d 次投递：%v", len(urls), urls)
 	}
+	if urls[0] != cfg.ServerRoot || urls[1] != backup.URL {
+		t.Fatalf("第二台须为备用网关，实得 %v", urls)
+	}
 }
 
 func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
@@ -308,5 +327,63 @@ func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
 	}
 	if len(urls) != 1 {
 		t.Fatalf("读超时不应切备用，实得 %d 次投递", len(urls))
+	}
+}
+
+
+// --- 阶段判定的边界（§7.3/K4）---
+
+func TestIsPreSendFailure_NonDialOpErrorNotRetryable(t *testing.T) {
+	// write/read 阶段的 OpError 说明请求体已开始或已写出：即使 errno 属白名单也不可切
+	for _, op := range []string{"write", "read"} {
+		err := &net.OpError{Op: op, Net: "tcp", Err: syscall.EHOSTUNREACH}
+		if isPreSendFailure(err) {
+			t.Fatalf("Op=%q 阶段不可重试", op)
+		}
+	}
+}
+
+func TestIsPreSendFailure_TimeoutDNSErrorRetryable(t *testing.T) {
+	// 解析超时同样发生在请求写出之前；不能被通用的 Timeout() 分支拦下
+	err := &net.DNSError{IsTimeout: true, Err: "i/o timeout"}
+	if !isPreSendFailure(err) {
+		t.Fatal("超时的 DNS 错误应可重试")
+	}
+}
+
+func TestIsPreSendFailure_BareErrnoRetryable(t *testing.T) {
+	if !isPreSendFailure(syscall.ECONNREFUSED) || !isPreSendFailure(syscall.EHOSTUNREACH) {
+		t.Fatal("无阶段信息的连接拒绝/路由不可达应可重试")
+	}
+}
+
+func TestExecute_NoGatewayConfiguredSendsThroughTransport(t *testing.T) {
+	// 未配置任何网关根地址：不应 panic，交给 Transport 自行决定目标
+	var urls []string
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = ""
+	cfg.GatewayBaseURL = ""
+	cfg.BackupServerRoots = nil
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = client.Execute("POST", "/p", []byte("x"), Level0)
+
+	if len(urls) != 1 || urls[0] != "" {
+		t.Fatalf("无候选时须原样交给 Transport（BaseURL 留空），实得 %v", urls)
+	}
+}
+
+func TestNewClient_RejectsNegativeMaxRetryCount(t *testing.T) {
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.HTTPClient.MaxRetryCount = -1
+	if _, err := NewClient(cfg); err == nil {
+		t.Fatal("负 maxRetryCount 应被拒绝（否则一次请求都不发）")
 	}
 }
