@@ -3,7 +3,6 @@ package wop
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"reflect"
 	"strconv"
@@ -178,7 +177,9 @@ func WithSubMchID(id string) RequestOption {
 
 // BuildRequest 构造已签名（L2 时已加密）的请求草稿（spec §2 buildRequest），纯计算、零网络 IO。
 // body 三态：nil/空字节/空串 = 无 body；[]byte 与 string 按 UTF-8 原文发送（不包 JSON 引号）；
-// 其余对象经 encoding/json 编码为 UTF-8 JSON，编码失败返回配置类错误。
+// 其余对象经 encoding/json 编码为 UTF-8 JSON（附录 O6：time.Time 输出 `yyyy-MM-dd HH:mm:ss[.SSS]`，
+// json.Number 不带指数；实现 json.Marshaler/encoding.TextMarshaler 的类型交由自身方法），
+// 编码失败返回配置类错误。
 func (c *Client) BuildRequest(method, path string, body any, level Level, opts ...RequestOption) (RequestDraft, error) {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if method == "" {
@@ -381,9 +382,5 @@ func normalizeBody(body any) ([]byte, error) {
 			return nil, nil
 		}
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, newError(CodeConfiguration, "请求 body JSON 编码失败：%v", err)
-	}
-	return raw, nil
+	return encodeBody(body)
 }

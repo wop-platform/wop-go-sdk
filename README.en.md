@@ -151,6 +151,23 @@ Encoding failures (chan, func, cyclic values) return a configuration `wop.Error`
 signing and any network IO. Cross-language JSON bytes are not promised to match: field
 order, float formatting and Unicode escaping depend on each language's encoder.
 
+DTO encoding fidelity (Appendix O6):
+
+- Time: `time.Time` (including `*time.Time`) renders as `yyyy-MM-dd HH:mm:ss`, appending `.SSS`
+  (truncated to milliseconds) when the sub-second part is non-zero; zoned values convert to the
+  +08:00 wall clock, and the converted year must fall in 0001–9999 (otherwise a configuration
+  error). Go has no date-only type.
+- Decimal: `json.Number` keeps its original digits with no exponent (`1.10` stays `1.10`,
+  `1E+21` becomes `1000000000000000000000`; expansion over 4096 chars is a configuration
+  error); `float32`/`float64` keep the standard library's shortest round-trip form.
+- Escape hatch: types implementing `json.Marshaler` or `encoding.TextMarshaler` are not
+  rewritten and keep their own encoding method; pointer-receiver methods apply only to
+  addressable values under Go 1.27 `encoding/json` rules, otherwise the value is encoded
+  field-wise with its times rewritten. `omitzero` zero fields stay omitted.
+- Errors: `NaN`/`±Inf`, chan, func, cyclic values, nesting deeper than 1000, time map keys that
+  collide after formatting, and unexported anonymous pointer embeds return a configuration
+  `wop.Error` (`Code == wop.CodeConfiguration`) before signing and any network IO.
+
 Test hooks: with `WithTimestamp` / `WithNonce` / `WithRandom` injecting a deterministic
 random source, `BuildRequest` is byte-for-byte reproducible (idempotent replay assertions).
 Never pin randomness in production — reusing a GCM IV under the same key violates
