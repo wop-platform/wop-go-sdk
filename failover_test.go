@@ -1,6 +1,7 @@
 package wop
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/http"
@@ -481,5 +482,217 @@ func TestNewClient_RejectsNegativeMaxRetryCount(t *testing.T) {
 	cfg.HTTPClient.MaxRetryCount = intPtr(-1)
 	if _, err := NewClient(cfg); err == nil {
 		t.Fatal("负 maxRetryCount 应被拒绝（否则一次请求都不发）")
+	}
+}
+
+// --- 请求级 serverRoot 覆盖（§7.3 K3）---
+
+func TestExecute_ServerRootOverrideTargetsOverrideOnly(t *testing.T) {
+	// 覆盖生效：本笔只投递覆盖地址一次（候选集 = [覆盖地址]）
+	var urls []string
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "https://primary.example.com/gw"
+	cfg.GatewayBaseURL = ""
+	cfg.BackupServerRoots = []string{"https://backup.example.com/gw"}
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0,
+		WithServerRoot("https://override.example.com/gw/"))
+
+	if len(urls) != 1 || urls[0] != "https://override.example.com/gw" {
+		t.Fatalf("覆盖后应只投递归一化覆盖地址一次，实得 %v", urls)
+	}
+}
+
+func TestExecute_ServerRootOverrideDisablesFailover(t *testing.T) {
+	// K3：覆盖笔失败不切备用，异常原样上抛（无 K22「网关地址不可用」消息）
+	var backupHits int
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "https://primary.example.com/gw"
+	cfg.GatewayBaseURL = ""
+	cfg.BackupServerRoots = []string{"https://backup.example.com/gw"}
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		if d.BaseURL == "https://backup.example.com/gw" {
+			backupHits++
+		}
+		return TransportResponse{}, newErrorCause(CodeConfiguration, syscall.ECONNREFUSED, "HTTP 发送失败")
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0,
+		WithServerRoot("https://override.example.com/gw"))
+
+	if err == nil {
+		t.Fatal("覆盖地址失败应上抛")
+	}
+	if backupHits != 0 {
+		t.Fatalf("覆盖笔不得切备用，备用被投递 %d 次", backupHits)
+	}
+	if we, ok := err.(*Error); !ok || we.Code != CodeConfiguration {
+		t.Fatalf("底层异常须原样上抛，实得 %v", err)
+	}
+	if msg := err.Error(); strings.Contains(msg, "网关地址不可用") || strings.Contains(msg, "已尝试") {
+		t.Fatalf("覆盖笔不发生 Failover，不得产出 K22 消息: %s", msg)
+	}
+}
+
+func TestExecute_ServerRootOverrideRejected(t *testing.T) {
+	// 非法覆盖值调用即拒（与构造期同口径 K20），且不发起任何投递
+	calls := 0
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "https://primary.example.com/gw"
+	cfg.GatewayBaseURL = ""
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		calls++
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, root, wantSub string }{
+		{"http scheme", "http://override.example.com/gw", "serverRoot 须为 HTTPS 绝对 URL"},
+		{"含 query", "https://override.example.com/gw?x=1", "serverRoot 不得含 query 或 fragment"},
+		{"含 fragment", "https://override.example.com/gw#f", "serverRoot 不得含 query 或 fragment"},
+		{"非 URL", "gw.example.com", "serverRoot 不是合法 URL"},
+		{"缺 host", "https://", "serverRoot 不是合法 URL"},
+	} {
+		_, err := client.Execute("POST", "/p", []byte(`{"a":1}`), Level0, WithServerRoot(tc.root))
+		if err == nil {
+			t.Errorf("%s: 应拒绝", tc.name)
+			continue
+		}
+		we, ok := err.(*Error)
+		if !ok || we.Code != CodeConfiguration {
+			t.Errorf("%s: 应为 configuration 错误，实得 %v", tc.name, err)
+		}
+		if !strings.Contains(err.Error(), tc.wantSub) {
+			t.Errorf("%s: 消息须含 %q，实得 %q", tc.name, tc.wantSub, err.Error())
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("拒绝路径不得发起投递，实发 %d 次", calls)
+	}
+}
+
+func TestExecute_ServerRootOverrideBlankIsNoop(t *testing.T) {
+	// 空白 = 不覆盖：走构造期候选集（首台失败切备用），零回归
+	var urls []string
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "https://primary.example.com/gw"
+	cfg.GatewayBaseURL = ""
+	cfg.BackupServerRoots = []string{"https://backup.example.com/gw"}
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		if len(urls) == 1 {
+			return TransportResponse{}, newErrorCause(CodeConfiguration, syscall.ECONNREFUSED, "HTTP 发送失败")
+		}
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = client.Execute("POST", "/p", []byte(`{"a":1}`), Level0, WithServerRoot("  "))
+
+	if len(urls) != 2 || urls[0] != cfg.ServerRoot || urls[1] != cfg.BackupServerRoots[0] {
+		t.Fatalf("空白覆盖须与不覆盖完全一致，实得 %v", urls)
+	}
+}
+
+func TestExecute_ServerRootOverrideReachesCustomTransportWithFullURL(t *testing.T) {
+	// 自定义 transport 收到完整覆盖地址；端到端经真实 TLS server 证明不依赖构造期 BaseURL
+	var got []string
+	b := newPlatformBuilder(t, "WOP-RSA3072-SHA256")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.String())
+		h, wire := b.build(t, "POST", r.URL.Path, []byte(`{"code":"SUCCESS","data":{"k":1}}`), Level2, nil)
+		for _, name := range []string{HeaderSign, HeaderTimestamp, HeaderNonce, HeaderContentDigest, HeaderEncrypt} {
+			if v := h.Get(name); v != "" {
+				w.Header().Set(name, v)
+			}
+		}
+		_, _ = w.Write(wire)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "https://primary.example.com/gw"
+	cfg.GatewayBaseURL = ""
+	cfg.Transport = DefaultTransport{HTTPClient: srv.Client()}
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := client.Execute("POST", "/p", []byte(`{"a":1}`), Level0,
+		WithServerRoot(srv.URL+"/"),
+		WithTimestamp(1700000000000), WithNonce("n1"), WithRequestID("rid1"),
+		WithRandom(bytes.NewReader(make([]byte, 128))))
+	if err != nil {
+		t.Fatalf("覆盖投递应成功: %v", err)
+	}
+	if !res.OK || string(res.Plaintext) != `{"code":"SUCCESS","data":{"k":1}}` {
+		t.Fatalf("TLS server 响应应走完验签解密: ok=%v code=%s", res.OK, res.Code)
+	}
+	if len(got) != 1 || got[0] != "/p" {
+		t.Fatalf("覆盖地址应恰好收到一次 /p，实得 %v", got)
+	}
+}
+
+func TestBuildRequest_ServerRootOverrideKeepsDraftByteEqual(t *testing.T) {
+	// 该笔只构建一次且与不覆盖逐字节等价：仅 BaseURL 承载覆盖，协议字节不动
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot = "https://primary.example.com/gw"
+	cfg.GatewayBaseURL = ""
+	client0, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := func(o ...RequestOption) RequestDraft {
+		opts := append([]RequestOption{
+			WithTimestamp(1700000000000), WithNonce("n1"), WithRequestID("rid1"),
+			WithRandom(bytes.NewReader(make([]byte, 128))),
+		}, o...)
+		d, err := client0.BuildRequest("POST", "/p", []byte(`{"a":1}`), Level0, opts...)
+		if err != nil {
+			t.Fatalf("构建失败: %v", err)
+		}
+		return d
+	}
+
+	plain := fixed()
+	overridden := fixed(WithServerRoot("https://override.example.com/gw"))
+
+	if plain.BaseURL != "" {
+		t.Fatalf("不覆盖时 BaseURL 须为空，实得 %q", plain.BaseURL)
+	}
+	if overridden.BaseURL != "https://override.example.com/gw" {
+		t.Fatalf("覆盖值须落在 BaseURL，实得 %q", overridden.BaseURL)
+	}
+	if plain.Method != overridden.Method || plain.Path != overridden.Path {
+		t.Fatal("Method/Path 不得因覆盖改变")
+	}
+	if len(plain.Headers) != len(overridden.Headers) {
+		t.Fatalf("头数量不一致: %d vs %d", len(plain.Headers), len(overridden.Headers))
+	}
+	for k, v := range plain.Headers {
+		if overridden.Headers[k] != v {
+			t.Fatalf("头 %s 不一致: %q vs %q", k, v, overridden.Headers[k])
+		}
+	}
+	if !bytes.Equal(plain.WireBody, overridden.WireBody) {
+		t.Fatal("WireBody 逐字节不一致")
 	}
 }

@@ -93,6 +93,26 @@ SDK 在签名前写入 `x-wop-sub-mch-id`，并自动纳入 `x-wop-sign` 的 sig
 请求头集合与签名与旧版逐字节一致（AC-20）。该头仅在网关子商户灰度放行且应用为
 ISV 应用（`app_type=20`）时生效。
 
+## 请求级 serverRoot 覆盖（config-spec §7.3 K3）
+
+单笔请求投递到指定网关（如灰度/联调环境），按请求传 `WithServerRoot`：
+
+```go
+// 一站式调用：
+_, _, err = client.Do("POST", "/gateway/order/create", body, wop.Level0,
+	wop.WithServerRoot("https://gray.example.com/gateway"))
+// 分步构建：
+draft, err = client.BuildRequest("POST", "/gateway/order/create", body, wop.Level0,
+	wop.WithServerRoot("https://gray.example.com/gateway"))
+```
+
+覆盖地址经与构造期相同的校验（HTTPS 绝对 URL、拒绝 query/fragment，K20）并归一
+（trim、去尾斜杠），非法值调用即返回 `wop.Error`（`CodeConfiguration`）且不发起发送。
+该笔候选集 = `[覆盖地址]`：单次投递并显式下发完整地址（自定义 `Transport` 经
+`RequestDraft.BaseURL` 收到），**关闭 Failover**——失败异常原样上抛，不切备用、
+不产生「网关地址不可用」消息；请求只构建一次，签名与不覆盖时逐字节等价。
+传空白（`""`/空白串）= 不覆盖，行为与旧版完全一致。
+
 ## 密钥准备（D12 分发契约）
 
 | 密钥 | 格式 | 说明 |
@@ -229,11 +249,12 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
   （去重保序），尝试上限 `1 + min(maxRetryCount, 候选数 - 1)`；`maxRetryCount` 缺省 **3**，
   显式 **0** 生效（只打主网关、不切备用；程序化以 `&0` 表达，`nil` 取缺省）；仅连接阶段失败切下一台
   （DNS 不可达 / 连接拒绝 / 路由不可达 / **连接超时**），读超时与任何 HTTP 状态码不重试。
-  未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛。
+  未配 `backupServerRoots` 时不发生 Failover，底层异常原样上抛；
+  请求级覆盖 `serverRoot`（`WithServerRoot`，K3）时本笔仅投递覆盖地址，同样不切备用。
   密钥轮换重置请用 `config.ClearCache()` + `ResetDefault()`（K26）。
-- **请求级覆盖（凭证/超时/主网关地址）属 P1 目标，尚未实现**：本版零实现，
-  当前请求级选项支持 `x-wop-request-id` 透传（附录 I，`WithRequestID`）与
-  ISV 子商户身份头（D-13，`WithSubMchID`）。
+- **请求级覆盖（凭证/HTTP 超时）属 P1 目标，尚未实现**：当前请求级选项支持
+  主网关地址覆盖（`WithServerRoot`，K3）、`x-wop-request-id` 透传（附录 I，
+  `WithRequestID`）与 ISV 子商户身份头（D-13，`WithSubMchID`）。
 
 ## 🧩 WOP 生态导航 | Ecosystem
 

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	sdkconfig "github.com/wop-platform/wop-go-sdk/config"
 )
 
 // Level 是报文加密级别：L0 明文、L2 全文数字信封。
@@ -203,6 +205,10 @@ func candidateKey(root string) string {
 // 重试不改变签名语义。读超时（请求体已写出）、HTTP 状态码、协议类错误
 // 一律不重试——非幂等 POST 重复提交风险。
 func (c *Client) sendWithFailover(draft RequestDraft) (TransportResponse, error) {
+	// 请求级 serverRoot 覆盖：本笔仅投递该地址，关闭 Failover（§7.3 K3）
+	if draft.BaseURL != "" {
+		return c.transport.Send(draft)
+	}
 	roots := c.candidates.roots
 	// 未配置任何网关根地址：交给 Transport 按其自身 BaseURL 发送
 	if len(roots) == 0 {
@@ -294,7 +300,7 @@ func isPreSendFailure(err error) bool {
 // Suite 返回已装配的算法套件（只读视图）。
 func (c *Client) Suite() Suite { return c.suite }
 
-// RequestOptions 是 BuildRequest 的可选项（测试确定性钩子）。
+// RequestOptions 是 BuildRequest/Do/Execute 的请求级可选项。
 type RequestOptions struct {
 	// TimestampMs 毫秒 Unix 时间戳；0 → 当前时间。
 	TimestampMs int64
@@ -310,6 +316,9 @@ type RequestOptions struct {
 	// x-wop-sub-mch-id 并自动纳入 signedHeaders；空/空白 = 应用自身身份（头缺席，AC-20）。
 	// 须为可打印 ASCII、无内部空白、trim 后 ≤ 128 字符，违规构造即拒。
 	SubMchID string
+	// ServerRoot 请求级主网关覆盖（§7.3 K3）：非空 → 本笔仅投递该地址且关闭 Failover；
+	// 空/空白 → 用客户端构造期候选集。
+	ServerRoot string
 }
 
 // RequestOption 单个选项。
@@ -340,6 +349,11 @@ func WithSubMchID(id string) RequestOption {
 	return func(o *RequestOptions) { o.SubMchID = id }
 }
 
+// WithServerRoot 请求级覆盖主网关地址（§7.3 K3；空白 = 不覆盖）。
+func WithServerRoot(serverRoot string) RequestOption {
+	return func(o *RequestOptions) { o.ServerRoot = serverRoot }
+}
+
 // BuildRequest 构造已签名（L2 时已加密）的请求草稿（spec §2 buildRequest），纯计算、零网络 IO。
 // body 三态：nil/空字节/空串 = 无 body；[]byte 与 string 按 UTF-8 原文发送（不包 JSON 引号）；
 // 其余对象经 encoding/json 编码为 UTF-8 JSON（附录 O6：time.Time 输出 `yyyy-MM-dd HH:mm:ss[.SSS]`，
@@ -361,6 +375,13 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 	options := RequestOptions{}
 	for _, opt := range opts {
 		opt(&options)
+	}
+	serverRootOverride := strings.TrimSpace(options.ServerRoot)
+	if serverRootOverride != "" {
+		serverRootOverride = strings.TrimRight(serverRootOverride, "/")
+		if err := sdkconfig.ValidateServerRoot(serverRootOverride); err != nil {
+			return RequestDraft{}, wrapConfigError(err)
+		}
 	}
 	// 附录 I/I2：requestId 构造即校验（fail-fast，不延迟到发送前）
 	resolvedRequestID, hasRequestID, err := resolveRequestID(options.RequestID)
@@ -452,7 +473,7 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 	// 附录 I/I3 日志义务：出向构造点打印最终透传头值（非敏感，豁免脱敏），供网关 AccessLog 关联排查
 	outboundLog.Printf("x-wop-request-id=%s %s %s", resolvedRequestID, method, path)
 
-	return RequestDraft{Method: method, Path: path, Headers: headers, WireBody: wireBody}, nil
+	return RequestDraft{Method: method, Path: path, Headers: headers, WireBody: wireBody, BaseURL: serverRootOverride}, nil
 }
 
 // sealEnvelope 构造 L2 数字信封：CSPRNG CEK + IV（I4：IV 生成点唯一）→

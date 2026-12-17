@@ -92,7 +92,7 @@ func parseConfigBytes(data []byte) (Config, error) {
 	if err := parseHTTPClient(raw.HTTPClient, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := validateServerRoot(cfg.ServerRoot); err != nil {
+	if err := ValidateServerRoot(cfg.ServerRoot); err != nil {
 		return Config{}, err
 	}
 	for i, root := range cfg.BackupServerRoots {
@@ -201,8 +201,8 @@ func parsePositiveInt64(field string, num *json.Number) (int64, error) {
 	return v, nil
 }
 
-// validateServerRoot 校验主网关地址（K20：HTTPS 绝对 URL，无 query/fragment）。
-func validateServerRoot(serverRoot string) error {
+// ValidateServerRoot 校验主网关地址（K20：HTTPS 绝对 URL，无 query/fragment）。
+func ValidateServerRoot(serverRoot string) error {
 	return validateGatewayURL("serverRoot", serverRoot)
 }
 
