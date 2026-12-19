@@ -111,7 +111,37 @@ func TestNewClient_GatewayRootValidation(t *testing.T) {
 		{
 			name:    "主网关含 user-info",
 			mut:     func(c *Config) { c.ServerRoot = "https://user:pw@gw.example.com/gateway" },
-			wantMsg: "serverRoot 不得含 user-info: https://user:pw@gw.example.com/gateway",
+			wantMsg: "serverRoot 不得含 user-info: gw.example.com",
+		},
+		{
+			name:    "主网关含 user-info 带端口",
+			mut:     func(c *Config) { c.ServerRoot = "https://user:pw@gw.example.com:8443/gateway" },
+			wantMsg: "serverRoot 不得含 user-info: gw.example.com",
+		},
+		{
+			name:    "主网关含 user-info 无 host",
+			mut:     func(c *Config) { c.ServerRoot = "https://user:pw@" },
+			wantMsg: "serverRoot 不得含 user-info",
+		},
+		{
+			name:    "http 主网关含 user-info",
+			mut:     func(c *Config) { c.ServerRoot = "http://user:pw@gw.example.com" },
+			wantMsg: "serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com",
+		},
+		{
+			name:    "主网关含 user-info 与 query",
+			mut:     func(c *Config) { c.ServerRoot = "https://user:pw@gw.example.com?x=1" },
+			wantMsg: "serverRoot 不得含 query 或 fragment: https://gw.example.com?x=1",
+		},
+		{
+			name:    "非法 URL 含 user-info",
+			mut:     func(c *Config) { c.ServerRoot = "https://user:pw@bad host/gateway" },
+			wantMsg: "serverRoot 不是合法 URL",
+		},
+		{
+			name:    "非法 URL 含 user-info（无 authority）",
+			mut:     func(c *Config) { c.ServerRoot = "https:user:pw@gw.example.com/gateway" },
+			wantMsg: "serverRoot 不是合法 URL",
 		},
 		{
 			name:    "http 备用网关",
@@ -123,7 +153,14 @@ func TestNewClient_GatewayRootValidation(t *testing.T) {
 			mut: func(c *Config) {
 				c.BackupServerRoots = []string{"https://user:pw@gw-backup.example.com/gateway"}
 			},
-			wantMsg: "backupServerRoots[1] 不得含 user-info: https://user:pw@gw-backup.example.com/gateway",
+			wantMsg: "backupServerRoots[1] 不得含 user-info: gw-backup.example.com",
+		},
+		{
+			name: "备用网关含 user-info 与 query",
+			mut: func(c *Config) {
+				c.BackupServerRoots = []string{"https://user:pw@gw-backup.example.com/gateway?x=1"}
+			},
+			wantMsg: "backupServerRoots[1] 不得含 query 或 fragment: https://gw-backup.example.com/gateway?x=1",
 		},
 		{
 			// 主网关为空时备用网关就是投递目标，同样不得是明文地址
