@@ -176,7 +176,7 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["backupServerRoots"] = []string{"https://gw-backup.example.com/gateway#x"}
 				return c
 			}(),
-			wantSub: "backupServerRoots[1] 不得含 query 或 fragment",
+			wantSub: "backupServerRoots[0] 不得含 query 或 fragment",
 		},
 		{
 			name: "serverRoot 含 user-info",
@@ -185,7 +185,7 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["serverRoot"] = "https://user:pw@gw.example.com/gateway"
 				return c
 			}(),
-			wantSub: "serverRoot 不得含 user-info: https://user:pw@gw.example.com/gateway",
+			wantSub: "serverRoot 不得含 user-info: gw.example.com",
 		},
 		{
 			// 无用户名、只有密码位，仍算携带凭证
@@ -195,7 +195,61 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["serverRoot"] = "https://:@gw.example.com/gateway"
 				return c
 			}(),
-			wantSub: "serverRoot 不得含 user-info: https://:@gw.example.com/gateway",
+			wantSub: "serverRoot 不得含 user-info: gw.example.com",
+		},
+		{
+			name: "serverRoot 含 user-info 且非 HTTPS",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "http://user:pw@gw.example.com"
+				return c
+			}(),
+			wantSub: "serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com",
+		},
+		{
+			name: "serverRoot 含 user-info 与 query",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@gw.example.com?x=1"
+				return c
+			}(),
+			wantSub: "serverRoot 不得含 query 或 fragment: https://gw.example.com?x=1",
+		},
+		{
+			name: "serverRoot 含 user-info 无 host",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@"
+				return c
+			}(),
+			wantSub: "serverRoot 不得含 user-info",
+		},
+		{
+			name: "serverRoot 含 user-info 且无法解析",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@bad host/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不是合法 URL",
+		},
+		{
+			name: "serverRoot 含 user-info 且无 authority",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https:user:pw@gw.example.com/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不是合法 URL",
+		},
+		{
+			name: "serverRoot 非 URL",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "gw.example.com/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不是合法 URL: gw.example.com/gateway",
 		},
 		{
 			name: "backup 含 user-info",
@@ -204,7 +258,7 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["backupServerRoots"] = []string{"https://user:pw@gw-backup.example.com/gateway"}
 				return c
 			}(),
-			wantSub: "backupServerRoots[1] 不得含 user-info",
+			wantSub: "backupServerRoots[0] 不得含 user-info: gw-backup.example.com",
 		},
 		{
 			name: "backup 含空项",
@@ -213,7 +267,7 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["backupServerRoots"] = []string{""}
 				return c
 			}(),
-			wantSub: "backupServerRoots[1] 不是合法 URL: 空值",
+			wantSub: "backupServerRoots[0] 不是合法 URL: 空值",
 		},
 		{
 			name: "缺少 serverRoot",
@@ -275,6 +329,45 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantSub) {
 				t.Fatalf("err=%q want substring %q", err.Error(), tc.wantSub)
+			}
+			if strings.Contains(err.Error(), "user:pw") {
+				t.Fatalf("拒绝消息不得回显凭据: %q", err.Error())
+			}
+		})
+	}
+}
+
+// 解析不出 host 的畸形地址：原串含 @ 只报类别（不回显凭据），原串不含 @ 的拒绝文案与 main 相同。
+func TestLoad_MalformedGatewayAddressEcho(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(map[string]any)
+		wantMsg string
+	}{
+		{"serverRoot 少斜杠含 user-info", func(d map[string]any) { d["serverRoot"] = "https:/user:pw@host" }, "serverRoot 不是合法 URL"},
+		{"serverRoot 多斜杠含 user-info", func(d map[string]any) { d["serverRoot"] = "https:///user:pw@host" }, "serverRoot 不是合法 URL"},
+		{"serverRoot 无 scheme 含 user-info", func(d map[string]any) { d["serverRoot"] = "/user:pw@host" }, "serverRoot 不是合法 URL"},
+		{"serverRoot 仅密码位少斜杠", func(d map[string]any) { d["serverRoot"] = "https:/:pw@gateway" }, "serverRoot 不是合法 URL"},
+		{"serverRoot 空 user-info 无 host", func(d map[string]any) { d["serverRoot"] = "https://@" }, "serverRoot 不是合法 URL"},
+		{"serverRoot 无 @ 空 host 照旧回显", func(d map[string]any) { d["serverRoot"] = "https:///gateway" }, "serverRoot 不是合法 URL: https:///gateway"},
+		{"serverRoot 端口非法照旧回显", func(d map[string]any) { d["serverRoot"] = "https://gw.example.com:abc/gateway" }, "serverRoot 不是合法 URL: https://gw.example.com:abc/gateway"},
+		{"serverRoot host 含空格照旧回显", func(d map[string]any) { d["serverRoot"] = "https://gw example.com/gateway" }, "serverRoot 不是合法 URL: https://gw example.com/gateway"},
+		{"serverRoot IPv6 括号不闭合照旧回显", func(d map[string]any) { d["serverRoot"] = "https://[::1/gateway" }, "serverRoot 不是合法 URL: https://[::1/gateway"},
+		{"backup 首项少斜杠含 user-info", func(d map[string]any) { d["backupServerRoots"] = []string{"https:/user:pw@host"} }, "backupServerRoots[0] 不是合法 URL"},
+		{"backup 次项多斜杠含 user-info", func(d map[string]any) {
+			d["backupServerRoots"] = []string{"https://gw-backup.example.com/gateway", "https:///user:pw@host"}
+		}, "backupServerRoots[1] 不是合法 URL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ClearCache()
+			path := writeValidConfig(t, t.TempDir(), tc.mutate)
+			_, err := Load(path)
+			if err == nil {
+				t.Fatal("应失败")
+			}
+			if err.Error() != tc.wantMsg {
+				t.Fatalf("err=%q, want %q", err.Error(), tc.wantMsg)
 			}
 		})
 	}
