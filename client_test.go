@@ -134,6 +134,11 @@ func TestNewClient_GatewayRootValidation(t *testing.T) {
 			},
 			wantMsg: "backupServerRoots[1] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/gateway",
 		},
+		{
+			name:    "空备用网关项",
+			mut:     func(c *Config) { c.BackupServerRoots = []string{""} },
+			wantMsg: "backupServerRoots[1] 不是合法 URL: 空值",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

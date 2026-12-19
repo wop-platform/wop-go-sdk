@@ -207,6 +207,15 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			wantSub: "backupServerRoots[1] 不得含 user-info",
 		},
 		{
+			name: "backup 含空项",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["backupServerRoots"] = []string{""}
+				return c
+			}(),
+			wantSub: "backupServerRoots[1] 不是合法 URL: 空值",
+		},
+		{
 			name: "缺少 serverRoot",
 			doc: func() map[string]any {
 				c := copyMap(base)
