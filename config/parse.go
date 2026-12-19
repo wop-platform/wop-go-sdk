@@ -96,11 +96,10 @@ func parseConfigBytes(data []byte) (Config, error) {
 		return Config{}, err
 	}
 	for i, root := range cfg.BackupServerRoots {
-		normalized := strings.TrimRight(strings.TrimSpace(root), "/")
-		cfg.BackupServerRoots[i] = normalized
-		if err := validateBackupServerRoot(i+1, normalized); err != nil {
-			return Config{}, err
-		}
+		cfg.BackupServerRoots[i] = strings.TrimRight(strings.TrimSpace(root), "/")
+	}
+	if err := ValidateBackupServerRoots(cfg.BackupServerRoots); err != nil {
+		return Config{}, err
 	}
 	if _, ok := validSuites[cfg.Suite]; !ok {
 		return Config{}, configErr("不支持的算法套件: %s", cfg.Suite)
@@ -201,9 +200,19 @@ func parsePositiveInt64(field string, num *json.Number) (int64, error) {
 	return v, nil
 }
 
-// ValidateServerRoot 校验主网关地址（K20：HTTPS 绝对 URL，无 query/fragment）。
+// ValidateServerRoot 校验主网关地址（K20：HTTPS 绝对 URL，无 query/fragment、无 user-info）。
 func ValidateServerRoot(serverRoot string) error {
 	return validateGatewayURL("serverRoot", serverRoot)
+}
+
+// ValidateBackupServerRoots 校验备用网关地址（逐项，错误消息带索引）。
+func ValidateBackupServerRoots(backupServerRoots []string) error {
+	for i, root := range backupServerRoots {
+		if err := validateBackupServerRoot(i+1, strings.TrimRight(strings.TrimSpace(root), "/")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // validateBackupServerRoot 校验备用网关地址（逐项，错误消息带索引）。
@@ -212,7 +221,7 @@ func validateBackupServerRoot(index int, serverRoot string) error {
 	return validateGatewayURL(field, serverRoot)
 }
 
-// validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme、query/fragment 拒绝。
+// validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme、query/fragment、user-info 拒绝。
 func validateGatewayURL(field, serverRoot string) error {
 	if serverRoot == "" {
 		return configErr("%s 不是合法 URL: 空值", field)
@@ -226,6 +235,10 @@ func validateGatewayURL(field, serverRoot string) error {
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return configErr("%s 不得含 query 或 fragment: %s", field, serverRoot)
+	}
+	// https://@host 的 user-info 为空、不携带凭证，放行
+	if u.User != nil && u.User.String() != "" {
+		return configErr("%s 不得含 user-info: %s", field, serverRoot)
 	}
 	return nil
 }

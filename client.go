@@ -78,7 +78,7 @@ type Client struct {
 	maxRetryCount int
 }
 
-// NewClient 解析并校验配置（套件原子装配 + 密钥格式/位数校验，错误均明确）。
+// NewClient 解析并校验配置（套件原子装配 + 密钥格式/位数校验 + 网关地址校验，错误均明确）。
 func NewClient(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.AppKey) == "" {
 		return nil, newError(CodeConfiguration, "AppKey 为空")
@@ -107,6 +107,15 @@ func NewClient(cfg Config) (*Client, error) {
 	baseURL := strings.TrimSpace(cfg.ServerRoot)
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(cfg.GatewayBaseURL)
+	}
+	// 空根不带全局网关地址（K11），地址由 Transport 或请求级 WithServerRoot 提供
+	if baseURL != "" {
+		if err := sdkconfig.ValidateServerRoot(baseURL); err != nil {
+			return nil, wrapConfigError(err)
+		}
+	}
+	if err := sdkconfig.ValidateBackupServerRoots(cfg.BackupServerRoots); err != nil {
+		return nil, wrapConfigError(err)
 	}
 	c := &Client{
 		suite:          suite,

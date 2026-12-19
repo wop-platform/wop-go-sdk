@@ -85,6 +85,22 @@ func TestLoad_ValidConfig(t *testing.T) {
 	}
 }
 
+// 空 user-info（"@" 存在但无凭证）不视为携带凭证。
+func TestLoad_EmptyUserInfoAccepted(t *testing.T) {
+	ClearCache()
+	path := writeValidConfig(t, t.TempDir(), func(doc map[string]any) {
+		doc["serverRoot"] = " https://@gw.example.com/gateway "
+	})
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ServerRoot != "https://@gw.example.com/gateway" {
+		t.Fatalf("serverRoot = %q", cfg.ServerRoot)
+	}
+}
+
 func TestLoad_ExplicitZeroMaxRetryCountKept(t *testing.T) {
 	// §7.3：0 是合法非负整数，显式 0 须原样保留（不切换），不得被缺省值吞掉
 	ClearCache()
@@ -161,6 +177,61 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				return c
 			}(),
 			wantSub: "backupServerRoots[1] 不得含 query 或 fragment",
+		},
+		{
+			name: "serverRoot 含 user-info",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@gw.example.com/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不得含 user-info: https://user:pw@gw.example.com/gateway",
+		},
+		{
+			// 无用户名、只有密码位，仍算携带凭证
+			name: "serverRoot 仅密码分隔符",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://:@gw.example.com/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不得含 user-info: https://:@gw.example.com/gateway",
+		},
+		{
+			name: "backup 含 user-info",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["backupServerRoots"] = []string{"https://user:pw@gw-backup.example.com/gateway"}
+				return c
+			}(),
+			wantSub: "backupServerRoots[1] 不得含 user-info",
+		},
+		{
+			name: "backup 含空项",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["backupServerRoots"] = []string{""}
+				return c
+			}(),
+			wantSub: "backupServerRoots[1] 不是合法 URL: 空值",
+		},
+		{
+			name: "缺少 serverRoot",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				delete(c, "serverRoot")
+				return c
+			}(),
+			wantSub: "缺少必填项: serverRoot",
+		},
+		{
+			name: "serverRoot 为空白",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "  "
+				return c
+			}(),
+			wantSub: "缺少必填项: serverRoot",
 		},
 		{
 			name: "非法 suite",

@@ -14,20 +14,21 @@ import (
 	"testing"
 )
 
-// closedServerURL 起一个 httptest server 后立即关闭，返回其 URL——
+// closedServerURL 起一个 httptest TLS server 后立即关闭，返回其 URL——
 // 端口不再监听，连接必然 ECONNREFUSED（真实 pre-send 失败，非 mock）。
+// 用 TLS 是因为 NewClient 只收 HTTPS 根地址。
 func closedServerURL(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	url := srv.URL
 	srv.Close()
 	return url
 }
 
-// okServer 返回一个 200 的 server（用于给候选集提供一个可达地址）。
+// okServer 返回一个 200 的 TLS server（用于给候选集提供一个可达地址）。
 func okServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte("{}"))
 	}))
@@ -375,7 +376,7 @@ func TestExecute_SwitchesOnDialTimeout(t *testing.T) {
 	var urls []string
 	backup := okServer(t)
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.ServerRoot = "http://192.0.2.1:81" // 黑洞地址
+	cfg.ServerRoot = "https://192.0.2.1:81" // 黑洞地址
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
 	cfg.HTTPClient.MaxRetryCount = intPtr(3)
@@ -406,7 +407,7 @@ func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
 	var urls []string
 	backup := okServer(t)
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.ServerRoot = "http://127.0.0.1:81"
+	cfg.ServerRoot = "https://127.0.0.1:81"
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
 	cfg.HTTPClient.MaxRetryCount = intPtr(3)
@@ -567,6 +568,7 @@ func TestExecute_ServerRootOverrideRejected(t *testing.T) {
 		{"含 fragment", "https://override.example.com/gw#f", "serverRoot 不得含 query 或 fragment"},
 		{"非 URL", "gw.example.com", "serverRoot 不是合法 URL"},
 		{"缺 host", "https://", "serverRoot 不是合法 URL"},
+		{"含 user-info", "https://user:pw@override.example.com/gw", "serverRoot 不得含 user-info"},
 	} {
 		_, err := client.Execute("POST", "/p", []byte(`{"a":1}`), Level0, WithServerRoot(tc.root))
 		if err == nil {
