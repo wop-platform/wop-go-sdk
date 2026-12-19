@@ -212,7 +212,7 @@ func validateBackupServerRoot(index int, serverRoot string) error {
 	return validateGatewayURL(field, serverRoot)
 }
 
-// validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme、query/fragment 拒绝。
+// validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme、query/fragment、user-info 拒绝。
 func validateGatewayURL(field, serverRoot string) error {
 	if serverRoot == "" {
 		return configErr("%s 不是合法 URL: 空值", field)
@@ -226,6 +226,10 @@ func validateGatewayURL(field, serverRoot string) error {
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return configErr("%s 不得含 query 或 fragment: %s", field, serverRoot)
+	}
+	// https://@host 的 user-info 为空、不携带凭证，放行
+	if u.User != nil && u.User.String() != "" {
+		return configErr("%s 不得含 user-info: %s", field, serverRoot)
 	}
 	return nil
 }
