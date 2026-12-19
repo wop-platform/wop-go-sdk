@@ -24,10 +24,10 @@ func closedServerURL(t *testing.T) string {
 	return url
 }
 
-// okServer 返回一个 200 的 server（用于给候选集提供一个可达地址）。
+// okServer 返回一个 200 的 TLS server（用于给候选集提供一个可达地址）。
 func okServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte("{}"))
 	}))

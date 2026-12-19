@@ -125,6 +125,15 @@ func TestNewClient_GatewayRootValidation(t *testing.T) {
 			},
 			wantMsg: "backupServerRoots[1] 不得含 user-info: https://user:pw@gw-backup.example.com/gateway",
 		},
+		{
+			// 主网关为空时备用网关就是投递目标，同样不得是明文地址
+			name: "空主网关 + http 备用网关",
+			mut: func(c *Config) {
+				c.ServerRoot, c.GatewayBaseURL = "", ""
+				c.BackupServerRoots = []string{"http://gw-backup.example.com/gateway"}
+			},
+			wantMsg: "backupServerRoots[1] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/gateway",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,6 +181,28 @@ func TestNewClient_BlankServerRoot_AddressFromTransport(t *testing.T) {
 	_, _, _ = client.Do("POST", "/p", []byte("x"), Level0)
 	if hits != 1 {
 		t.Fatalf("经 Transport BaseURL 的投递次数 = %d, want 1", hits)
+	}
+}
+
+// 主网关为空、只配置了备用网关：备用网关即投递目标，合法配置不得被校验误伤。
+func TestNewClient_BlankServerRoot_DeliversToBackup(t *testing.T) {
+	var urls []string
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot, cfg.GatewayBaseURL = "", ""
+	cfg.BackupServerRoots = []string{"https://gw-backup.example.com/gateway"}
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = client.Execute("POST", "/p", []byte("x"), Level0)
+
+	if len(urls) != 1 || urls[0] != "https://gw-backup.example.com/gateway" {
+		t.Fatalf("应投递到备用网关，实得 %v", urls)
 	}
 }
 

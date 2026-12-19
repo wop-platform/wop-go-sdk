@@ -108,11 +108,8 @@ func NewClient(cfg Config) (*Client, error) {
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(cfg.GatewayBaseURL)
 	}
-	// 空根不带全局网关地址（K11），地址由 Transport 提供
-	if baseURL != "" {
-		if err := sdkconfig.ValidateServerRoot(baseURL); err != nil {
-			return nil, wrapConfigError(err)
-		}
+	if err := sdkconfig.ValidateServerRoots(baseURL, cfg.BackupServerRoots); err != nil {
+		return nil, wrapConfigError(err)
 	}
 	c := &Client{
 		suite:          suite,
