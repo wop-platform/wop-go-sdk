@@ -185,7 +185,7 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["serverRoot"] = "https://user:pw@gw.example.com/gateway"
 				return c
 			}(),
-			wantSub: "serverRoot 不得含 user-info: https://user:pw@gw.example.com/gateway",
+			wantSub: "serverRoot 不得含 user-info: gw.example.com",
 		},
 		{
 			// 无用户名、只有密码位，仍算携带凭证
@@ -195,7 +195,61 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["serverRoot"] = "https://:@gw.example.com/gateway"
 				return c
 			}(),
-			wantSub: "serverRoot 不得含 user-info: https://:@gw.example.com/gateway",
+			wantSub: "serverRoot 不得含 user-info: gw.example.com",
+		},
+		{
+			name: "serverRoot 含 user-info 且非 HTTPS",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "http://user:pw@gw.example.com"
+				return c
+			}(),
+			wantSub: "serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com",
+		},
+		{
+			name: "serverRoot 含 user-info 与 query",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@gw.example.com?x=1"
+				return c
+			}(),
+			wantSub: "serverRoot 不得含 query 或 fragment: https://gw.example.com?x=1",
+		},
+		{
+			name: "serverRoot 含 user-info 无 host",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@"
+				return c
+			}(),
+			wantSub: "serverRoot 不得含 user-info",
+		},
+		{
+			name: "serverRoot 含 user-info 且无法解析",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https://user:pw@bad host/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不是合法 URL",
+		},
+		{
+			name: "serverRoot 含 user-info 且无 authority",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "https:user:pw@gw.example.com/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不是合法 URL",
+		},
+		{
+			name: "serverRoot 非 URL",
+			doc: func() map[string]any {
+				c := copyMap(base)
+				c["serverRoot"] = "gw.example.com/gateway"
+				return c
+			}(),
+			wantSub: "serverRoot 不是合法 URL: gw.example.com/gateway",
 		},
 		{
 			name: "backup 含 user-info",
@@ -204,7 +258,7 @@ func TestLoad_ValidationErrors(t *testing.T) {
 				c["backupServerRoots"] = []string{"https://user:pw@gw-backup.example.com/gateway"}
 				return c
 			}(),
-			wantSub: "backupServerRoots[1] 不得含 user-info",
+			wantSub: "backupServerRoots[1] 不得含 user-info: gw-backup.example.com",
 		},
 		{
 			name: "backup 含空项",
@@ -275,6 +329,9 @@ func TestLoad_ValidationErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantSub) {
 				t.Fatalf("err=%q want substring %q", err.Error(), tc.wantSub)
+			}
+			if strings.Contains(err.Error(), "user:pw") {
+				t.Fatalf("拒绝消息不得回显凭据: %q", err.Error())
 			}
 		})
 	}

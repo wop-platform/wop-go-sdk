@@ -222,25 +222,47 @@ func validateBackupServerRoot(index int, serverRoot string) error {
 }
 
 // validateGatewayURL 网关地址统一校验：URL 语法、HTTPS scheme、query/fragment、user-info 拒绝。
+// 拒绝消息不得回显 user-info，避免凭据进入错误与日志。
 func validateGatewayURL(field, serverRoot string) error {
 	if serverRoot == "" {
 		return configErr("%s 不是合法 URL: 空值", field)
 	}
 	u, err := url.Parse(serverRoot)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return configErr("%s 不是合法 URL: %s", field, serverRoot)
+	if err != nil {
+		return configErr("%s 不是合法 URL", field)
+	}
+	userInfo := ""
+	if u.User != nil {
+		userInfo = u.User.String()
+	}
+	// host 为空的 user-info 地址交给下方 user-info 拒绝（只报 host，无 host 不带后缀），不回显原地址
+	if u.Scheme == "" || (u.Host == "" && userInfo == "") {
+		return configErr("%s 不是合法 URL%s", field, echoSuffix(u))
 	}
 	if strings.ToLower(u.Scheme) != "https" {
-		return configErr("%s 须为 HTTPS 绝对 URL: %s", field, serverRoot)
+		return configErr("%s 须为 HTTPS 绝对 URL%s", field, echoSuffix(u))
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return configErr("%s 不得含 query 或 fragment: %s", field, serverRoot)
+		return configErr("%s 不得含 query 或 fragment%s", field, echoSuffix(u))
 	}
 	// https://@host 的 user-info 为空、不携带凭证，放行
-	if u.User != nil && u.User.String() != "" {
-		return configErr("%s 不得含 user-info: %s", field, serverRoot)
+	if userInfo != "" {
+		if host := u.Hostname(); host != "" {
+			return configErr("%s 不得含 user-info: %s", field, host)
+		}
+		return configErr("%s 不得含 user-info", field)
 	}
 	return nil
+}
+
+// echoSuffix 生成拒绝消息的地址后缀：剥离 user-info 后重建；opaque 形式（解析不出 authority）无从剥离，不回显。
+func echoSuffix(u *url.URL) string {
+	if u.Opaque != "" {
+		return ""
+	}
+	c := *u
+	c.User = nil
+	return ": " + c.String()
 }
 
 // stripBOM 剥离 UTF-8 BOM（§4.3 容忍并剥离）。

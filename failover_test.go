@@ -568,7 +568,10 @@ func TestExecute_ServerRootOverrideRejected(t *testing.T) {
 		{"含 fragment", "https://override.example.com/gw#f", "serverRoot 不得含 query 或 fragment"},
 		{"非 URL", "gw.example.com", "serverRoot 不是合法 URL"},
 		{"缺 host", "https://", "serverRoot 不是合法 URL"},
-		{"含 user-info", "https://user:pw@override.example.com/gw", "serverRoot 不得含 user-info"},
+		{"含 user-info", "https://user:pw@override.example.com/gw", "serverRoot 不得含 user-info: override.example.com"},
+		{"user-info 无 host", "https://user:pw@", "serverRoot 不得含 user-info"},
+		{"http 含 user-info", "http://user:pw@override.example.com/gw", "serverRoot 须为 HTTPS 绝对 URL: http://override.example.com/gw"},
+		{"query 含 user-info", "https://user:pw@override.example.com/gw?x=1", "serverRoot 不得含 query 或 fragment: https://override.example.com/gw?x=1"},
 	} {
 		_, err := client.Execute("POST", "/p", []byte(`{"a":1}`), Level0, WithServerRoot(tc.root))
 		if err == nil {
@@ -581,6 +584,9 @@ func TestExecute_ServerRootOverrideRejected(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), tc.wantSub) {
 			t.Errorf("%s: 消息须含 %q，实得 %q", tc.name, tc.wantSub, err.Error())
+		}
+		if strings.Contains(err.Error(), "user:pw") {
+			t.Errorf("%s: 消息不得回显凭据，实得 %q", tc.name, err.Error())
 		}
 	}
 	if calls != 0 {
