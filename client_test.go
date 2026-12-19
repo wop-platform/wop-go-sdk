@@ -211,6 +211,27 @@ func TestNewClient_BlankServerRoot_DeliversToBackup(t *testing.T) {
 	}
 }
 
+// 主网关为空、地址只来自请求级 WithServerRoot：合法用法不得被校验误伤。
+func TestNewClient_BlankServerRoot_DeliversToRequestOverride(t *testing.T) {
+	var urls []string
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.ServerRoot, cfg.GatewayBaseURL = "", ""
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		urls = append(urls, d.BaseURL)
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = client.Execute("POST", "/p", []byte("x"), Level0, WithServerRoot("https://override.example.com/gw"))
+
+	if len(urls) != 1 || urls[0] != "https://override.example.com/gw" {
+		t.Fatalf("应投递到请求级覆盖地址，实得 %v", urls)
+	}
+}
+
 func TestBuildRequest_L0(t *testing.T) {
 	v := loadGoldenVectors(t)
 	client, err := NewClient(testConfig(t, "WOP-RSA3072-SHA256"))
