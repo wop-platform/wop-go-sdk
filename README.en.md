@@ -230,6 +230,16 @@ A programmatic client with an empty `ServerRoot` is still valid: it has no prima
 gateway address, so the target comes from `BackupServerRoots`, from a per-request
 `WithServerRoot`, or from the `BaseURL` of a custom `Transport`. In a JSON config
 file, `serverRoot` is required.
+Unlike `ServerRoot`, a `BackupServerRoots` entry may not be empty or
+whitespace-only: it fails with `backupServerRoots[0] 不是合法 URL: 空值`, as on
+the JSON load path and in the Java SDK. The index in backup-root errors is the
+JSON array index, starting at **0**.
+
+Rejection messages never echo credentials: a user-info rejection reports only the
+host (no suffix when no host can be parsed, e.g. `serverRoot 不得含 user-info`); other
+rejections echo the address with the user-info stripped, and when no host can be
+parsed an address containing `@` is not echoed at all (category only, e.g.
+`serverRoot 不是合法 URL`), while one without `@` is still echoed as before.
 
 ## License
 

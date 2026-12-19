@@ -248,6 +248,13 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
    `configuration` 类错误（如 `serverRoot 不得含 user-info: ...`，JSON 加载
    同样拒绝 user-info）。`ServerRoot` 留空仍合法：不带主网关地址，投递目标由
    `BackupServerRoots`、请求级 `WithServerRoot` 或自定义 `Transport` 的 `BaseURL` 提供。
+   但 `BackupServerRoots` 中的空串/空白项不合法：构造期即报错
+   （`backupServerRoots[0] 不是合法 URL: 空值`），与 JSON 加载及 Java SDK 同口径。
+   备用网关错误消息里的索引是 JSON 数组下标，**从 0 起**：首项报 `backupServerRoots[0]`。
+   拒绝消息不回显凭据：`user-info` 拒绝只报 host（解析不出 host 时不带后缀，
+   如 `serverRoot 不得含 user-info`）；其他拒绝回显的是剥离 `user-info`
+   后的地址，且解析不出 host 时原串含 `@` 不回显地址、只报类别（如 `serverRoot 不是合法 URL`），
+   原串不含 `@` 照旧回显原地址。
 
 ## 能力边界与阶段（K9 诚实披露）
 
