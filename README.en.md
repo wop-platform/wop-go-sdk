@@ -230,6 +230,9 @@ A programmatic client with an empty `ServerRoot` is still valid: it has no prima
 gateway address, so the target comes from `BackupServerRoots`, from a per-request
 `WithServerRoot`, or from the `BaseURL` of a custom `Transport`. In a JSON config
 file, `serverRoot` is required.
+Unlike `ServerRoot`, a `BackupServerRoots` entry may not be empty or
+whitespace-only: it fails with `backupServerRoots[1] 不是合法 URL: 空值`, as on
+the JSON load path and in the Java SDK.
 
 ## License
 
