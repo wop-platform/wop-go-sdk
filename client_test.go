@@ -146,21 +146,21 @@ func TestNewClient_GatewayRootValidation(t *testing.T) {
 		{
 			name:    "http 备用网关",
 			mut:     func(c *Config) { c.BackupServerRoots = []string{"http://gw-backup.example.com/gateway"} },
-			wantMsg: "backupServerRoots[1] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/gateway",
+			wantMsg: "backupServerRoots[0] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/gateway",
 		},
 		{
 			name: "备用网关含 user-info",
 			mut: func(c *Config) {
 				c.BackupServerRoots = []string{"https://user:pw@gw-backup.example.com/gateway"}
 			},
-			wantMsg: "backupServerRoots[1] 不得含 user-info: gw-backup.example.com",
+			wantMsg: "backupServerRoots[0] 不得含 user-info: gw-backup.example.com",
 		},
 		{
 			name: "备用网关含 user-info 与 query",
 			mut: func(c *Config) {
 				c.BackupServerRoots = []string{"https://user:pw@gw-backup.example.com/gateway?x=1"}
 			},
-			wantMsg: "backupServerRoots[1] 不得含 query 或 fragment: https://gw-backup.example.com/gateway?x=1",
+			wantMsg: "backupServerRoots[0] 不得含 query 或 fragment: https://gw-backup.example.com/gateway?x=1",
 		},
 		{
 			// 主网关为空时备用网关就是投递目标，同样不得是明文地址
@@ -169,12 +169,61 @@ func TestNewClient_GatewayRootValidation(t *testing.T) {
 				c.ServerRoot, c.GatewayBaseURL = "", ""
 				c.BackupServerRoots = []string{"http://gw-backup.example.com/gateway"}
 			},
-			wantMsg: "backupServerRoots[1] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/gateway",
+			wantMsg: "backupServerRoots[0] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/gateway",
 		},
 		{
 			name:    "空备用网关项",
 			mut:     func(c *Config) { c.BackupServerRoots = []string{""} },
-			wantMsg: "backupServerRoots[1] 不是合法 URL: 空值",
+			wantMsg: "backupServerRoots[0] 不是合法 URL: 空值",
+		},
+		{
+			// scheme 后少/多一个斜杠：解析不出 host，凭据落在路径里，只报类别
+			name:    "主网关少斜杠含 user-info",
+			mut:     func(c *Config) { c.ServerRoot = "https:/user:pw@host" },
+			wantMsg: "serverRoot 不是合法 URL",
+		},
+		{
+			name:    "主网关多斜杠含 user-info",
+			mut:     func(c *Config) { c.ServerRoot = "https:///user:pw@host" },
+			wantMsg: "serverRoot 不是合法 URL",
+		},
+		{
+			name:    "主网关仅密码位少斜杠",
+			mut:     func(c *Config) { c.ServerRoot = "https:/:pw@gateway" },
+			wantMsg: "serverRoot 不是合法 URL",
+		},
+		{
+			name:    "主网关空 user-info 无 host",
+			mut:     func(c *Config) { c.ServerRoot = "https://@" },
+			wantMsg: "serverRoot 不是合法 URL",
+		},
+		{
+			// 原串不含 @：解析失败也照旧回显原地址
+			name:    "主网关解析失败照旧回显",
+			mut:     func(c *Config) { c.ServerRoot = "https://gw.example.com:abc/gateway" },
+			wantMsg: "serverRoot 不是合法 URL: https://gw.example.com:abc/gateway",
+		},
+		{
+			name:    "主网关 host 含空格照旧回显",
+			mut:     func(c *Config) { c.ServerRoot = "https://gw example.com/gateway" },
+			wantMsg: "serverRoot 不是合法 URL: https://gw example.com/gateway",
+		},
+		{
+			name:    "主网关 IPv6 括号不闭合照旧回显",
+			mut:     func(c *Config) { c.ServerRoot = "https://[::1/gateway" },
+			wantMsg: "serverRoot 不是合法 URL: https://[::1/gateway",
+		},
+		{
+			name:    "备用网关少斜杠含 user-info",
+			mut:     func(c *Config) { c.BackupServerRoots = []string{"https:/user:pw@host"} },
+			wantMsg: "backupServerRoots[0] 不是合法 URL",
+		},
+		{
+			name: "备用网关次项多斜杠含 user-info",
+			mut: func(c *Config) {
+				c.BackupServerRoots = []string{"https://gw-backup.example.com/gateway", "https:///user:pw@host"}
+			},
+			wantMsg: "backupServerRoots[1] 不是合法 URL",
 		},
 	}
 	for _, tc := range cases {

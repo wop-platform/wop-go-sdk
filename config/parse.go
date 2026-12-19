@@ -205,10 +205,10 @@ func ValidateServerRoot(serverRoot string) error {
 	return validateGatewayURL("serverRoot", serverRoot)
 }
 
-// ValidateBackupServerRoots 校验备用网关地址（逐项，错误消息带索引）。
+// ValidateBackupServerRoots 校验备用网关地址（逐项，错误消息带索引：数组下标，从 0 起）。
 func ValidateBackupServerRoots(backupServerRoots []string) error {
 	for i, root := range backupServerRoots {
-		if err := validateBackupServerRoot(i+1, strings.TrimRight(strings.TrimSpace(root), "/")); err != nil {
+		if err := validateBackupServerRoot(i, strings.TrimRight(strings.TrimSpace(root), "/")); err != nil {
 			return err
 		}
 	}
@@ -229,7 +229,7 @@ func validateGatewayURL(field, serverRoot string) error {
 	}
 	u, err := url.Parse(serverRoot)
 	if err != nil {
-		return configErr("%s 不是合法 URL", field)
+		return configErr("%s 不是合法 URL%s", field, echoRaw(serverRoot))
 	}
 	userInfo := ""
 	if u.User != nil {
@@ -237,13 +237,13 @@ func validateGatewayURL(field, serverRoot string) error {
 	}
 	// host 为空的 user-info 地址交给下方 user-info 拒绝（只报 host，无 host 不带后缀），不回显原地址
 	if u.Scheme == "" || (u.Host == "" && userInfo == "") {
-		return configErr("%s 不是合法 URL%s", field, echoSuffix(u))
+		return configErr("%s 不是合法 URL%s", field, echoSuffix(u, serverRoot))
 	}
 	if strings.ToLower(u.Scheme) != "https" {
-		return configErr("%s 须为 HTTPS 绝对 URL%s", field, echoSuffix(u))
+		return configErr("%s 须为 HTTPS 绝对 URL%s", field, echoSuffix(u, serverRoot))
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return configErr("%s 不得含 query 或 fragment%s", field, echoSuffix(u))
+		return configErr("%s 不得含 query 或 fragment%s", field, echoSuffix(u, serverRoot))
 	}
 	// https://@host 的 user-info 为空、不携带凭证，放行
 	if userInfo != "" {
@@ -255,10 +255,18 @@ func validateGatewayURL(field, serverRoot string) error {
 	return nil
 }
 
-// echoSuffix 生成拒绝消息的地址后缀：剥离 user-info 后重建；opaque 形式（解析不出 authority）无从剥离，不回显。
-func echoSuffix(u *url.URL) string {
-	if u.Opaque != "" {
+// echoRaw 生成解析不出 host 时的地址后缀：凭据只存在于原串、无从剥离，原串含 @ 即不回显，否则回显原地址。
+func echoRaw(serverRoot string) string {
+	if strings.Contains(serverRoot, "@") {
 		return ""
+	}
+	return ": " + serverRoot
+}
+
+// echoSuffix 生成拒绝消息的地址后缀：解析不出 host 时同 echoRaw，否则回显剥离 user-info 后重建的地址。
+func echoSuffix(u *url.URL, serverRoot string) string {
+	if u.Host == "" {
+		return echoRaw(serverRoot)
 	}
 	c := *u
 	c.User = nil

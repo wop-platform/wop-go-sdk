@@ -594,6 +594,42 @@ func TestExecute_ServerRootOverrideRejected(t *testing.T) {
 	}
 }
 
+// 解析不出 host 的畸形覆盖值：原串含 @ 只报类别（不回显凭据），不含 @ 照旧回显；零投递。
+func TestExecute_ServerRootOverrideMalformedAddressRejected(t *testing.T) {
+	calls := 0
+	cfg := testConfig(t, "WOP-RSA3072-SHA256")
+	cfg.Transport = TransportFunc(func(d RequestDraft) (TransportResponse, error) {
+		calls++
+		return TransportResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("{}")}, nil
+	})
+	client, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, root, wantMsg string }{
+		{"少斜杠含 user-info", "https:/user:pw@override.example.com/gw", "serverRoot 不是合法 URL"},
+		{"多斜杠含 user-info", "https:///user:pw@override.example.com/gw", "serverRoot 不是合法 URL"},
+		{"无 scheme 含 user-info", "/user:pw@override.example.com/gw", "serverRoot 不是合法 URL"},
+		{"仅密码位少斜杠", "https:/:pw@override.example.com/gw", "serverRoot 不是合法 URL"},
+		{"空 user-info 无 host", "https://@", "serverRoot 不是合法 URL"},
+		{"端口非法照旧回显", "https://override.example.com:abc/gw", "serverRoot 不是合法 URL: https://override.example.com:abc/gw"},
+	} {
+		_, err := client.Execute("POST", "/p", []byte(`{"a":1}`), Level0, WithServerRoot(tc.root))
+		we, ok := err.(*Error)
+		if !ok || we.Code != CodeConfiguration {
+			t.Errorf("%s: 应为 configuration 错误，实得 %v", tc.name, err)
+			continue
+		}
+		if we.Message != tc.wantMsg {
+			t.Errorf("%s: Message = %q, want %q", tc.name, we.Message, tc.wantMsg)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("拒绝路径不得发起投递，实发 %d 次", calls)
+	}
+}
+
 func TestExecute_ServerRootOverrideBlankIsNoop(t *testing.T) {
 	// 空白 = 不覆盖：走构造期候选集（首台失败切备用），零回归
 	var urls []string
