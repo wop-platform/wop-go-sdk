@@ -92,10 +92,13 @@ func parseConfigBytes(data []byte) (Config, error) {
 	if err := parseHTTPClient(raw.HTTPClient, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := ValidateServerRoot(cfg.ServerRoot); err != nil {
+		return Config{}, err
+	}
 	for i, root := range cfg.BackupServerRoots {
 		cfg.BackupServerRoots[i] = strings.TrimRight(strings.TrimSpace(root), "/")
 	}
-	if err := ValidateServerRoots(cfg.ServerRoot, cfg.BackupServerRoots); err != nil {
+	if err := ValidateBackupServerRoots(cfg.BackupServerRoots); err != nil {
 		return Config{}, err
 	}
 	if _, ok := validSuites[cfg.Suite]; !ok {
@@ -197,14 +200,13 @@ func parsePositiveInt64(field string, num *json.Number) (int64, error) {
 	return v, nil
 }
 
-// ValidateServerRoots 校验主网关与备用网关地址（K20：HTTPS 绝对 URL，无 query/fragment、无 user-info）。
-// 主网关为空表示不带全局网关地址（K11），跳过；备用网关逐项校验。
-func ValidateServerRoots(serverRoot string, backupServerRoots []string) error {
-	if serverRoot != "" {
-		if err := validateGatewayURL("serverRoot", serverRoot); err != nil {
-			return err
-		}
-	}
+// ValidateServerRoot 校验主网关地址（K20：HTTPS 绝对 URL，无 query/fragment、无 user-info）。
+func ValidateServerRoot(serverRoot string) error {
+	return validateGatewayURL("serverRoot", serverRoot)
+}
+
+// ValidateBackupServerRoots 校验备用网关地址（逐项，错误消息带索引）。
+func ValidateBackupServerRoots(backupServerRoots []string) error {
 	for i, root := range backupServerRoots {
 		if err := validateBackupServerRoot(i+1, strings.TrimRight(strings.TrimSpace(root), "/")); err != nil {
 			return err

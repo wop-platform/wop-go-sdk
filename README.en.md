@@ -227,8 +227,9 @@ or user-info (`https://user:pw@gw.example.com`). An invalid root fails with a
 `configuration` error such as `serverRoot 不得含 user-info: ...`.
 
 A programmatic client with an empty `ServerRoot` is still valid: it has no primary
-gateway address, so the target comes from `BackupServerRoots` or from the `BaseURL`
-of a custom `Transport`. In a JSON config file, `serverRoot` is required.
+gateway address, so the target comes from `BackupServerRoots`, from a per-request
+`WithServerRoot`, or from the `BaseURL` of a custom `Transport`. In a JSON config
+file, `serverRoot` is required.
 
 ## License
 
