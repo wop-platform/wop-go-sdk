@@ -211,7 +211,7 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
 
 ## 破坏性变更（0.x）
 
-本 PR（config 层 + RSA2048 套件）改变两处默认行为，升级前须评估：
+0.x 线累计改变三处默认行为，升级前须评估：
 
 1. **Do/Execute 非 2xx 行为**：网关返回非 2xx 时，不再把响应体送入
    `VerifyResponse`，而是直接返回 `*GatewayResponseError`（携带 `StatusCode`
@@ -222,6 +222,12 @@ tr := wop.TransportFunc(func(d wop.RequestDraft) (wop.TransportResponse, error) 
    `httpClient.connectTimeout` / `httpClient.readTimeout` 覆盖，缺省
    10000/30000ms）。慢网关调用**首字节 >30s 将超时报错**——长轮询/慢接口
    场景须显式调大 `readTimeout` 或自注入无超时 `Transport`。
+3. **程序化构造校验网关地址**：`NewClient` / `NewFromConfig` 现在与 JSON 加载
+   同口径校验 `ServerRoot`（别名 `GatewayBaseURL`）与 `BackupServerRoots`：须为
+   HTTPS 绝对 URL，不得含 query、fragment 或 user-info，否则构造期返回
+   `configuration` 类错误（如 `serverRoot 不得含 user-info: ...`，JSON 加载
+   同样拒绝 user-info）。`ServerRoot` 留空仍合法：不带主网关地址，投递目标由
+   `BackupServerRoots` 或自定义 `Transport` 的 `BaseURL` 提供。
 
 ## 能力边界与阶段（K9 诚实披露）
 
