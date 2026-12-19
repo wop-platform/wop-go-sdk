@@ -50,7 +50,7 @@ func TestDefaultTransport_SendsDraft(t *testing.T) {
 func TestClient_Do_EndToEnd_L0_L2(t *testing.T) {
 	for _, suiteID := range []string{"WOP-RSA3072-SHA256", "WOP-SM2-SM3"} {
 		b := newPlatformBuilder(t, suiteID)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// 网关侧：读取商户请求并回一个平台签名的 L2 响应
 			h, wire := b.build(t, "POST", r.URL.Path, []byte(`{"code":"SUCCESS","data":{"k":1}}`), Level2, nil)
 			for _, name := range []string{HeaderSign, HeaderTimestamp, HeaderNonce, HeaderContentDigest, HeaderEncrypt} {
@@ -92,7 +92,7 @@ func TestClient_Do_EndToEnd_L0_L2(t *testing.T) {
 
 // 响应验签失败 → Do 返回 wop.Error，Code 可编程处理。
 func TestClient_Do_VerifyFailureSurfaces(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte(`{"code":"SUCCESS"}`)) // 无签名头
 	}))
@@ -175,7 +175,7 @@ func TestDefaultTransport_Errors(t *testing.T) {
 
 // 非 2xx 状态：execute 链路在验签前拦截为 GatewayResponseError（§7.5）。
 func TestClient_Do_Non2xxGatewayError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(429)
 		_, _ = w.Write([]byte(`{"code":"OP_GW_1017"}`))
 	}))
@@ -185,7 +185,7 @@ func TestClient_Do_Non2xxGatewayError(t *testing.T) {
 	// 地址由 ServerRoot 表达（failover 会显式下发 BaseURL），Transport 只提供 HTTP client
 	cfg.ServerRoot = srv.URL
 	cfg.GatewayBaseURL = ""
-	cfg.Transport = DefaultTransport{}
+	cfg.Transport = DefaultTransport{HTTPClient: srv.Client()}
 	client, _ := NewClient(cfg)
 	_, resp, err := client.Do("POST", "/p", []byte("x"), Level0)
 	if err == nil {
@@ -204,7 +204,7 @@ func TestClient_Do_Non2xxGatewayError(t *testing.T) {
 }
 
 func TestClient_Execute_Non2xx(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
 		_, _ = w.Write([]byte("err"))
 	}))
@@ -214,7 +214,7 @@ func TestClient_Execute_Non2xx(t *testing.T) {
 	// 地址由 ServerRoot 表达（failover 会显式下发 BaseURL），Transport 只提供 HTTP client
 	cfg.ServerRoot = srv.URL
 	cfg.GatewayBaseURL = ""
-	cfg.Transport = DefaultTransport{}
+	cfg.Transport = DefaultTransport{HTTPClient: srv.Client()}
 	client, _ := NewClient(cfg)
 	_, err := client.Execute("POST", "/p", []byte("x"), Level0)
 	if _, ok := err.(*GatewayResponseError); !ok {

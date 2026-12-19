@@ -13,11 +13,12 @@ import (
 	"testing"
 )
 
-// closedServerURL 起一个 httptest server 后立即关闭，返回其 URL——
+// closedServerURL 起一个 httptest TLS server 后立即关闭，返回其 URL——
 // 端口不再监听，连接必然 ECONNREFUSED（真实 pre-send 失败，非 mock）。
+// 用 TLS 是因为 NewClient 只收 HTTPS 根地址。
 func closedServerURL(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	url := srv.URL
 	srv.Close()
 	return url
@@ -374,7 +375,7 @@ func TestExecute_SwitchesOnDialTimeout(t *testing.T) {
 	var urls []string
 	backup := okServer(t)
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.ServerRoot = "http://192.0.2.1:81" // 黑洞地址
+	cfg.ServerRoot = "https://192.0.2.1:81" // 黑洞地址
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
 	cfg.HTTPClient.MaxRetryCount = intPtr(3)
@@ -405,7 +406,7 @@ func TestExecute_NoSwitchOnReadTimeout(t *testing.T) {
 	var urls []string
 	backup := okServer(t)
 	cfg := testConfig(t, "WOP-RSA3072-SHA256")
-	cfg.ServerRoot = "http://127.0.0.1:81"
+	cfg.ServerRoot = "https://127.0.0.1:81"
 	cfg.GatewayBaseURL = ""
 	cfg.BackupServerRoots = []string{backup.URL}
 	cfg.HTTPClient.MaxRetryCount = intPtr(3)
