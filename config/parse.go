@@ -263,9 +263,9 @@ func echoRaw(serverRoot string) string {
 	return ": " + serverRoot
 }
 
-// echoSuffix 生成拒绝消息的地址后缀：解析不出 host 时同 echoRaw，否则回显剥离 user-info 后重建的地址。
+// echoSuffix 生成拒绝消息的地址后缀：原串不含 @ 时同 echoRaw（照旧回显原地址），否则回显剥离 user-info 后重建的地址。
 func echoSuffix(u *url.URL, serverRoot string) string {
-	if u.Host == "" {
+	if u.Host == "" || !strings.Contains(serverRoot, "@") {
 		return echoRaw(serverRoot)
 	}
 	c := *u

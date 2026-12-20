@@ -373,6 +373,32 @@ func TestLoad_MalformedGatewayAddressEcho(t *testing.T) {
 	}
 }
 
+// 解析出 host 且原串不含 @：拒绝消息照旧回显原地址，不转小写、不重排路径转义。
+func TestLoad_GatewayAddressEchoRawWithoutUserInfo(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(map[string]any)
+		wantMsg string
+	}{
+		{"serverRoot scheme 大写照旧回显", func(d map[string]any) { d["serverRoot"] = "HTTP://gw.example.com/gateway" }, "serverRoot 须为 HTTPS 绝对 URL: HTTP://gw.example.com/gateway"},
+		{"serverRoot 路径含空格照旧回显", func(d map[string]any) { d["serverRoot"] = "http://gw.example.com/a b" }, "serverRoot 须为 HTTPS 绝对 URL: http://gw.example.com/a b"},
+		{"backup 路径含空格照旧回显", func(d map[string]any) { d["backupServerRoots"] = []string{"http://gw-backup.example.com/a b"} }, "backupServerRoots[0] 须为 HTTPS 绝对 URL: http://gw-backup.example.com/a b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ClearCache()
+			path := writeValidConfig(t, t.TempDir(), tc.mutate)
+			_, err := Load(path)
+			if err == nil {
+				t.Fatal("应失败")
+			}
+			if err.Error() != tc.wantMsg {
+				t.Fatalf("err=%q, want %q", err.Error(), tc.wantMsg)
+			}
+		})
+	}
+}
+
 func TestLoadDefault_DiscoveryOrder(t *testing.T) {
 	ClearCache()
 	t.Setenv(EnvConfigFile, "")
