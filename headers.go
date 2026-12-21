@@ -4,6 +4,10 @@ package wop
 const (
 	// HeaderAppKey 应用唯一标识头。
 	HeaderAppKey = "x-wop-appkey"
+	// HeaderAPIEnv selects the API environment after signing.
+	HeaderAPIEnv = "x-wop-api-env"
+	// HeaderAPIVer selects the API version after signing.
+	HeaderAPIVer = "x-wop-api-ver"
 	// HeaderSign 结构化签名头。
 	HeaderSign = "x-wop-sign"
 	// HeaderContentDigest 报文摘要头。
