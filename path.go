@@ -9,6 +9,9 @@ func validateAPIPath(path string) error {
 	if path == "" {
 		return newError(CodeConfiguration, "请求 path 为空")
 	}
+	if containsControlChar(path) {
+		return newError(CodeConfiguration, "path 含控制字符（防请求行/日志注入）")
+	}
 	if !strings.HasPrefix(path, "/") {
 		return newError(CodeConfiguration, "path 须以 / 开头")
 	}

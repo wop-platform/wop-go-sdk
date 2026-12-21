@@ -14,6 +14,10 @@ func TestValidateAPIPath(t *testing.T) {
 		{"/gateway/order#frag", true},
 		{"http://evil/path", true},
 		{"", true},
+		{"/a\nb", true},
+		{"/a\rb", true},
+		{"/a\x00b", true},
+		{"/a\x7fb", true},
 	}
 	for _, tc := range cases {
 		err := validateAPIPath(tc.path)

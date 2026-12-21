@@ -35,6 +35,16 @@ func LowerHex(b []byte) string {
 	return hex.EncodeToString(b)
 }
 
+// containsControlChar 扫描控制字符（< 0x20 或 0x7F，含 CR/LF/NUL/DEL）。
+func containsControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // TrimAll：去首尾空白，连续空白折叠为单个空格（canonicalRequest 用）。
 // 空白类对齐 Java Character.isWhitespace 常见子集：空格、\t、\n、\x0B、\f、\r。
 func TrimAll(s string) string {

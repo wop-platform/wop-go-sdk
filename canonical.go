@@ -11,14 +11,20 @@ func CanonicalHeaders(headers map[string]string) string {
 	if len(headers) == 0 {
 		return ""
 	}
+	// 先按原始名称 ASCII 升序定序再折叠：大小写碰撞时后写覆盖，输出确定（G2 取值不定义，§2 要求同输入同输出）。
+	rawNames := make([]string, 0, len(headers))
+	for name := range headers {
+		rawNames = append(rawNames, name)
+	}
+	sort.Strings(rawNames)
 	sorted := make(map[string]string, len(headers))
 	names := make([]string, 0, len(headers))
-	for name, value := range headers {
-		key := strings.ToLower(TrimAll(name))
+	for _, rawName := range rawNames {
+		key := strings.ToLower(TrimAll(rawName))
 		if _, exists := sorted[key]; !exists {
 			names = append(names, key)
 		}
-		sorted[key] = TrimAll(value)
+		sorted[key] = TrimAll(headers[rawName])
 	}
 	sort.Strings(names)
 	var b strings.Builder
