@@ -24,10 +24,21 @@ func TestCanonicalHeaders(t *testing.T) {
 		t.Errorf("plus handling: %q", got)
 	}
 
-	// 重复名称折叠为单行（map 迭代序不定，值取其一；Java TreeMap 覆盖语义相同）
+	// 重复名称折叠为单行：原始名称 ASCII 升序折叠，后者覆盖（"a" > "A" → 值 2）
 	got = CanonicalHeaders(map[string]string{"A": "1", "a": "2"})
-	if got != "a:1" && got != "a:2" {
-		t.Errorf("case fold 应折叠为单行: %q", got)
+	if got != "a:2" {
+		t.Errorf("case fold 应折叠为单行且定序: %q, want %q", got, "a:2")
+	}
+}
+
+// 大小写碰撞折叠取值定序：按原始名称 ASCII 升序折叠，后者覆盖（同输入同输出）。
+func TestCanonicalHeaders_CaseCollisionDeterministic(t *testing.T) {
+	in := map[string]string{"X-A": "1", "x-a": "2"}
+	const want = "x-a:2"
+	for i := range 1000 {
+		if got := CanonicalHeaders(in); got != want {
+			t.Fatalf("call %d: CanonicalHeaders = %q, want %q（确定性）", i, got, want)
+		}
 	}
 }
 

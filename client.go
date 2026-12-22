@@ -83,6 +83,9 @@ func NewClient(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.AppKey) == "" {
 		return nil, newError(CodeConfiguration, "AppKey 为空")
 	}
+	if containsControlChar(cfg.AppKey) {
+		return nil, newError(CodeConfiguration, "AppKey 含控制字符（防头注入）")
+	}
 	suite, err := ParseSuite(cfg.SecurityReq)
 	if err != nil {
 		return nil, err
@@ -373,6 +376,9 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 	if method == "" {
 		return RequestDraft{}, newError(CodeConfiguration, "HTTP method 为空")
 	}
+	if containsControlChar(method) {
+		return RequestDraft{}, newError(CodeConfiguration, "HTTP method 含控制字符（防请求行/日志注入）")
+	}
 	if err := validateAPIPath(path); err != nil {
 		return RequestDraft{}, err
 	}
@@ -406,6 +412,9 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 	if random == nil {
 		random = rand.Reader
 	}
+	if options.TimestampMs < 0 {
+		return RequestDraft{}, newError(CodeConfiguration, "timestamp 不能为负（实际 %d）", options.TimestampMs)
+	}
 	timestamp := options.TimestampMs
 	if timestamp == 0 {
 		timestamp = time.Now().UnixMilli()
@@ -416,6 +425,9 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 		HeaderTimestamp: strconv.FormatInt(timestamp, 10),
 	}
 	if options.Nonce != "" {
+		if containsControlChar(options.Nonce) {
+			return RequestDraft{}, newError(CodeConfiguration, "nonce 含控制字符（防头注入）")
+		}
 		headers[HeaderNonce] = options.Nonce
 	} else {
 		nonceBytes := make([]byte, 16)
