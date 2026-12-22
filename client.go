@@ -324,7 +324,7 @@ type RequestOptions struct {
 	// SubMchID ISV 子商户身份（ISV D-13）：值 = 子商户 plf_co_id，签名前写入
 	// x-wop-sub-mch-id 并自动纳入 signedHeaders；空/空白 = 应用自身身份（头缺席，AC-20）。
 	// 须为可打印 ASCII、无内部空白、trim 后 ≤ 128 字符，违规构造即拒。
-	SubMchID string
+	SubMchID       string
 	route          APIRoute
 	routeSet       bool
 	duplicateRoute bool
@@ -370,8 +370,11 @@ type APIRoute interface {
 type APIEnvironment int
 
 const (
+	// APIProd selects the production API environment.
 	APIProd APIEnvironment = iota + 1
+	// APIGray selects the gray API environment.
 	APIGray
+	// APIDraft selects the draft API environment.
 	APIDraft
 )
 
