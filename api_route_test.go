@@ -26,11 +26,11 @@ func TestAPIRoute(t *testing.T) {
 		env string
 		ver string
 	}{
-		{WithAPIEnv("prod"), "prod", ""},
-		{WithAPIEnv("gray"), "gray", ""},
-		{WithAPIEnv("draft"), "draft", ""},
-		{WithAPIVer(1), "", "1"},
-		{WithAPIVer(2147483647), "", "2147483647"},
+		{WithAPIRoute(APIProd), "prod", ""},
+		{WithAPIRoute(APIGray), "gray", ""},
+		{WithAPIRoute(APIDraft), "draft", ""},
+		{WithAPIRoute(APIVersion(1)), "", "1"},
+		{WithAPIRoute(APIVersion(2147483647)), "", "2147483647"},
 	} {
 		d, err := build(tc.opt)
 		if err != nil || d.Headers[HeaderAPIEnv] != tc.env || d.Headers[HeaderAPIVer] != tc.ver ||
@@ -50,8 +50,10 @@ func TestAPIRoute(t *testing.T) {
 		t.Fatal("route leaked into next request")
 	}
 	for _, opts := range [][]RequestOption{
-		{WithAPIEnv("prod"), WithAPIVer(8)}, {WithAPIEnv("")}, {WithAPIEnv("GRAY")},
-		{WithAPIEnv(" draft")}, {WithAPIEnv("test")}, {WithAPIVer(-1)}, {WithAPIVer(0)},
+		{WithAPIRoute(APIProd), WithAPIRoute(APIVersion(8))},
+		{WithAPIRoute(APIGray), WithAPIRoute(APIDraft)},
+		{WithAPIRoute(nil)}, {WithAPIRoute(APIEnvironment(0))}, {WithAPIRoute(APIEnvironment(99))},
+		{WithAPIRoute(APIVersion(-1))}, {WithAPIRoute(APIVersion(0))},
 	} {
 		if _, err := build(opts...); err == nil {
 			t.Fatal("invalid route accepted")
