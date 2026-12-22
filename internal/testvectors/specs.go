@@ -78,8 +78,31 @@ func fetch() {
 		if digest := hex.EncodeToString(sum[:]); digest != expected {
 			panic(fmt.Sprintf("wop-specs %s sha256 mismatch：期望 %s 实得 %s；向量升级须先合 wop-specs PR 再同步钉版", src, expected, digest))
 		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
+		if err := writeFileAtomic(dest, data); err != nil {
 			panic(err)
 		}
 	}
+}
+
+// writeFileAtomic writes via a same-directory temp file + rename so concurrent
+// test binaries never observe a truncated cache file.
+func writeFileAtomic(dest string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, dest)
 }
