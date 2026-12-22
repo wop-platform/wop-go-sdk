@@ -78,6 +78,15 @@ if !res.OK {
 handle(res.Plaintext)
 ```
 
+## Select an API environment or version
+
+Merchants with access to the API can select one route per request.
+
+- Choose `prod`, `gray`, or `draft` with `x-wop-api-env`. Example: `wop.WithAPIRoute(wop.APIDraft)`.
+- Choose a version number from 1 to 2147483647 with `x-wop-api-ver`. Use the API version number, not the database ID. Example: `wop.WithAPIRoute(wop.APIVersion(8))`.
+
+The SDK adds the selected header after signing. Neither header is signed. Repeated `WithAPIRoute` options fail before sending. Omit the route for default routing. The gateway URL and API path stay the same.
+
 ## ISV Sub-Merchant Identity (ISV D-13)
 
 When calling business APIs on behalf of a sub-merchant, pass `WithSubMchID` per request
