@@ -327,7 +327,10 @@ type RequestOptions struct {
 	// SubMchID ISV 子商户身份（ISV D-13）：值 = 子商户 plf_co_id，签名前写入
 	// x-wop-sub-mch-id 并自动纳入 signedHeaders；空/空白 = 应用自身身份（头缺席，AC-20）。
 	// 须为可打印 ASCII、无内部空白、trim 后 ≤ 128 字符，违规构造即拒。
-	SubMchID string
+	SubMchID       string
+	route          APIRoute
+	routeSet       bool
+	duplicateRoute bool
 	// ServerRoot 请求级主网关覆盖（§7.3 K3）：非空 → 本笔仅投递该地址且关闭 Failover；
 	// 空/空白 → 用客户端构造期候选集。
 	ServerRoot string
@@ -361,6 +364,67 @@ func WithSubMchID(id string) RequestOption {
 	return func(o *RequestOptions) { o.SubMchID = id }
 }
 
+// APIRoute selects one API environment or business version per request.
+type APIRoute interface {
+	apiRoute()
+}
+
+// APIEnvironment selects a gateway environment.
+type APIEnvironment int
+
+const (
+	// APIProd selects the production API environment.
+	APIProd APIEnvironment = iota + 1
+	// APIGray selects the gray API environment.
+	APIGray
+	// APIDraft selects the draft API environment.
+	APIDraft
+)
+
+func (APIEnvironment) apiRoute() {}
+
+// APIVersion is a business version number, not a database ID.
+type APIVersion int
+
+func (APIVersion) apiRoute() {}
+
+// WithAPIRoute selects one route. Multiple selections are invalid.
+func WithAPIRoute(route APIRoute) RequestOption {
+	return func(o *RequestOptions) {
+		if o.routeSet {
+			o.duplicateRoute = true
+			return
+		}
+		o.routeSet = true
+		o.route = route
+	}
+}
+
+func (o RequestOptions) routeHeader() (string, string, error) {
+	if !o.routeSet {
+		return "", "", nil
+	}
+	if o.duplicateRoute {
+		return "", "", newError(CodeConfiguration, "只能指定一个 API 路由")
+	}
+	switch route := o.route.(type) {
+	case APIEnvironment:
+		switch route {
+		case APIProd:
+			return HeaderAPIEnv, "prod", nil
+		case APIGray:
+			return HeaderAPIEnv, "gray", nil
+		case APIDraft:
+			return HeaderAPIEnv, "draft", nil
+		}
+	case APIVersion:
+		if route >= 1 && route <= 2147483647 {
+			return HeaderAPIVer, strconv.Itoa(int(route)), nil
+		}
+	}
+	return "", "", newError(CodeConfiguration, "请指定有效的 API 环境或 1 至 2147483647 的版本号")
+}
+
 // WithServerRoot 请求级覆盖主网关地址（§7.3 K3；空白 = 不覆盖）。
 func WithServerRoot(serverRoot string) RequestOption {
 	return func(o *RequestOptions) { o.ServerRoot = serverRoot }
@@ -390,6 +454,10 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 	options := RequestOptions{}
 	for _, opt := range opts {
 		opt(&options)
+	}
+	routeName, routeValue, routeErr := options.routeHeader()
+	if routeErr != nil {
+		return RequestDraft{}, routeErr
 	}
 	serverRootOverride := strings.TrimSpace(options.ServerRoot)
 	if serverRootOverride != "" {
@@ -491,6 +559,9 @@ func (c *Client) BuildRequest(method, path string, body any, level Level, opts .
 		resolvedRequestID = requestIDGen()
 	}
 	headers[HeaderRequestId] = resolvedRequestID
+	if routeName != "" {
+		headers[routeName] = routeValue
+	}
 	// 附录 I/I3 日志义务：出向构造点打印最终透传头值（非敏感，豁免脱敏），供网关 AccessLog 关联排查
 	outboundLog.Printf("x-wop-request-id=%s %s %s", resolvedRequestID, method, path)
 

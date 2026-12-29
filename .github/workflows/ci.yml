@@ -33,6 +33,8 @@ jobs:
             printf '%s\n' "$report"
             exit 1
           fi
+      - name: docstring gate
+        run: python3 scripts/docstring_gate.py
       - name: test + coverage
         run: |
           go test ./... -covermode=atomic -coverprofile=cover.out -coverpkg=.
